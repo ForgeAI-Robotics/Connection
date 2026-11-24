@@ -24,7 +24,9 @@ class CameraLauncherTests(unittest.TestCase):
         self.env = dict(os.environ, PATH=str(self.bin)+':'+os.environ['PATH'],
                         CAMERA_TEST_ROOT=str(self.root), CAMERA_TEST_TRACE=str(self.root/'calls.jsonl'))
         (self.root/'scripts').mkdir()
-        (self.root/'scripts/select_robot.sh').write_text('export NX_HOST=127.0.0.1 NX_CAMERA_PORT=5555\nprintf "%s %s" "$1" "$2" > "$CAMERA_TEST_ROOT/profile"\n')
+        (self.root/'scripts/load_robot_network_config.sh').write_text(
+            'export NX_HOST=127.0.0.1 NX_CAMERA_PORT=5555 ROBOT_PROFILE_ID=G1_2\n'
+            'printf "%s" "$ROBOT_PROFILE_ID" > "$CAMERA_TEST_ROOT/profile"\n')
         script = self.root / vla_camera.SCRIPT; script.parent.mkdir(parents=True)
         script.write_text('printf "%s %s %s" "$CAMERA_EGO_ENABLED" "$CAMERA_LEFT_WRIST_ENABLED" "$CAMERA_RIGHT_WRIST_ENABLED" > "$CAMERA_TEST_ROOT/flags"\necho CAMERA_SCRIPT_STARTED\nexit "${CAMERA_TEST_EXIT:-0}"\n')
         self.executable('python3', '#!/bin/bash\nexit "${CAMERA_TEST_PORT_CLOSED:-1}"\n')
@@ -53,7 +55,7 @@ if a[0]=='new-session' and os.environ.get('CAMERA_TEST_RUN')=='1':subprocess.run
     def test_exact_three_camera_command_profile_and_quoted_workspace(self):
         r=self.run_script('start',CAMERA_TEST_RUN='1')
         self.assertEqual(r.returncode,0,r.stderr)
-        self.assertEqual((self.root/'profile').read_text(),'G1 wireless')
+        self.assertEqual((self.root/'profile').read_text(),'G1_2')
         self.assertEqual((self.root/'flags').read_text(),'True True True')
         self.assertIn('CAMERA_SCRIPT_STARTED',(self.runtime/'start.log').read_text())
         calls=self.calls()

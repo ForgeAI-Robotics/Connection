@@ -16,7 +16,7 @@ def _remote_script(action, *, lines=80):
     root = str(PurePosixPath(vla_remote.settings()['remote_dir']).parent)
     prefix = f'''set -euo pipefail
 cd {shlex.quote(root)}
-source scripts/select_robot.sh G1 wireless
+source scripts/load_robot_network_config.sh
 run="{RUN_DIR}"
 [[ ! -L "$run" ]] || exit 2
 mkdir -p -m 700 "$run"
@@ -50,7 +50,7 @@ echo '已结束面板相机启动会话；相机是否关闭以端口状态为�
         raise ValueError('不支持的相机操作')
     launch = f'''set -euo pipefail
 cd {shlex.quote(root)}
-source scripts/select_robot.sh G1 wireless
+source scripts/load_robot_network_config.sh
 CAMERA_EGO_ENABLED=True CAMERA_LEFT_WRIST_ENABLED=True CAMERA_RIGHT_WRIST_ENABLED=True bash {shlex.quote(SCRIPT)}
 '''
     wrapper = f'''set -o pipefail
