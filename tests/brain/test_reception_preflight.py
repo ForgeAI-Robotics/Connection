@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from brain.adapters.preflight import compare_navigation_contract, reception_preflight
+from brain.packages.reception import FRIDGE_START_TASK
 from brain.packages.reception_skill import load_skill
 from brain.adapters.http_client import HttpContractError
 
@@ -79,6 +80,22 @@ class ReceptionPreflightTests(unittest.TestCase):
         client.status.side_effect = HttpContractError('offline')
         r = reception_preflight(self.config, '开始接待', client_factory=factory)
         self.assertFalse(r['ready']); self.assertIn('offline', r['blockers'][0])
+
+    @patch('brain.adapters.preflight.select_backend', return_value='reception_real')
+    def test_fridge_start_checks_only_the_remaining_navigation_legs(self, _):
+        self.config['reception_real']['body_control'] = dict(enabled=True, mode='source_gate')
+        client = Mock()
+        client.status.return_value = dict(interface_online=True, contract_version=self.contract['contract_version'])
+        legs = self.contract['legs']
+        legs.pop(0)
+        client.http.request_json.return_value = ({'agent_navigation_contract': self.contract}, 200, {})
+        report = reception_preflight(self.config, FRIDGE_START_TASK, client_factory=Mock(return_value=client))
+        self.assertEqual(report['workflow_variant'], 'real_from_fridge')
+        self.assertTrue(report['ready'], report)
+        legs.pop(0)
+        report = reception_preflight(self.config, FRIDGE_START_TASK, client_factory=Mock(return_value=client))
+        self.assertFalse(report['ready'])
+        self.assertTrue(any('relay1' in reason for reason in report['blockers']))
 
     @patch('brain.adapters.preflight.select_backend', return_value='reception_simple')
     def test_simulation_and_non_reception_do_not_contact_real_navigation(self, _):

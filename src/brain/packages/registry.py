@@ -49,6 +49,10 @@ def reception_catalog(config, *, mock=False):
     if skill.real_sop:
         from brain.packages.fridge_test import SOP as fridge_test_sop
         variants.append(dict(fridge_test_sop))
+        variants.append(dict(skill.real_sop, id=skill.real_sop['id'] + '.from_fridge',
+                             description='机器人已在冰箱前，从开门开始执行真机接待。',
+                             constraints='现场确认冰箱作业姿态后开始；后续操控、核验和运送沿用真机接待。',
+                             triggers=list(reception.FRIDGE_START_TRIGGERS)))
         variants.append(dict(reception.SIM_NAVIGATION_SOP, id=skill.real_sop['id']+'.sim_navigation',
                              version=skill.real_sop['version']))
     return dict(SOPS, reception=primary), {"reception": tuple(variants)}, skill

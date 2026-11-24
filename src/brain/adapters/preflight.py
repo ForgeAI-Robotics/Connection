@@ -72,6 +72,12 @@ def reception_preflight(config, task, *, client_factory=DreamClient):
             return report
         backend = select_backend(config, 'reception')
         report.update(task_type='reception', execution_backend=backend, skill_sha256=skill.snapshot()['sha256'])
+        from_fridge = chosen['id'].endswith('.from_fridge')
+        if from_fridge:
+            from brain.adapters.source_gate import source_gate_enabled
+            report['workflow_variant'] = 'real_from_fridge'
+            if backend != 'reception_real' or not source_gate_enabled(config):
+                raise Rejected('冰箱点版需要真机 source_gate 环境。')
         if chosen['id'] == 'fridge.close_test':
             from brain.adapters.source_gate import source_gate_enabled
             valid = backend == 'reception_real' and source_gate_enabled(config)
@@ -105,7 +111,9 @@ def reception_preflight(config, task, *, client_factory=DreamClient):
         # Read the existing metadata endpoint directly, never invoke a planning/goal endpoint.
         graph = client.http.request_json('GET', '/total_scene_graph_latest.json')[0]
         contract = graph.get('agent_navigation_contract')
-        blocked, warnings = compare_navigation_contract(skill.navigation_points, contract,
+        points = ({s.key: s.navigation for s in skill.phases_from_fridge() if s.kind == 'navigate'}
+                  if from_fridge else skill.navigation_points)
+        blocked, warnings = compare_navigation_contract(points, contract,
                                                         skill.definition['contract_version'])
         report['blockers'].extend(blocked)
         report['warnings'].extend(warnings)

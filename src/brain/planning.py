@@ -43,6 +43,13 @@ class PlanningService:
                         or not selected.get('test_confirmation')):
                     raise Rejected('独立测试需要真机执行端和本次现场确认')
                 return Plan(phases(skill), SOP['description'])
+            if selected.get('workflow_variant') == 'real_from_fridge':
+                if (runtime.record['execution_backend'] != 'reception_real' or not skill.real_sop
+                        or (sop.get('id'), sop.get('version')) !=
+                           (skill.real_sop['id'] + '.from_fridge', skill.real_sop['version'])
+                        or not selected.get('worksite_confirmation')):
+                    raise Rejected('冰箱点版需要匹配的真机流程和本次现场确认')
+                return Plan(skill.phases_from_fridge(), sop['description'])
             if selected.get('workflow_variant') == 'real_sim_navigation':
                 if (runtime.record['execution_backend'] != 'reception_sim_navigation_real' or not skill.real_sop
                         or (sop.get('id'), sop.get('version')) !=

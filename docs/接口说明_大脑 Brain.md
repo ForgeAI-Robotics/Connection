@@ -635,19 +635,20 @@ AND result.navigation_stopped == true
 网页完成确认无需输入 token。网页服务从服务端 `BRAIN_VLA_VERIFIER_TOKEN_FILE` 指向的私有普通文件读取原 VLA completion token，仅在转发 `/api/task_vla/finish` 时添加 Authorization；每次读取支持凭据轮换，未配置或文件不合规则明确拒绝转发。凭据不进入 HTML、浏览器存储、请求正文或任务账本。独立 API 调用仍可提交自己的 Authorization，真实效果字段、任务／命令绑定和 Verifier 标准不变。正常 `waiting_human`＋`vla_effect_confirmation` 的运行／待确认阶段显示“等待现场确认完成”，不展示异常恢复建议；实际失败、暂停和完成确认拒绝仍按原状态展示。
 
 
-source_gate 模式三个按钮均已适配。左上“导航真机＋操控真机”走真实 NAV＋direct-v1 VLA；右上“导航真机＋操控模拟”保持本地模拟操控；左下“导航模拟＋操控真机”不访问真实 NAV，现场确认作业位置后调用真实 VLA。direct 业务与回执见[操控接口](接口说明_操控VLA.md#direct-v1直连操控与接收源选择)。整轮取消会按实际提交的原命令分别请求 NAV／VLA 取消，并记录接收源全关，页面保留未确认收尾提示，但历史未知不阻止新任务；不将关闸结果写成身体已停止。旧任务恢复遇到控制模式改变会拒绝，不换后端重跑。
+source_gate 模式下，“导航真机＋操控真机”走真实 NAV＋direct-v1 VLA；“导航真机＋操控模拟”保持本地模拟操控；“导航模拟＋操控真机”不访问真实 NAV，现场确认作业位置后调用真实 VLA。direct 业务与回执见[操控接口](接口说明_操控VLA.md#direct-v1直连操控与接收源选择)。整轮取消会按实际提交的原命令分别请求 NAV／VLA 取消，并记录接收源全关，页面保留未确认收尾提示，但历史未知不阻止新任务；不将关闸结果写成身体已停止。旧任务恢复遇到控制模式改变会拒绝，不换后端重跑。
 
-2026-10-28 网页提供三个明确入口，共用当前 real_workflow、任务身份和原有暂停／继续／取消／效果核验：
+网页接待入口共用当前 real_workflow、任务身份和原有暂停／继续／取消／效果核验：
 
 | 按钮 | 任务后端 | 实际执行 |
 | --- | --- | --- |
 | 开始接待（导航真机＋操控真机） | reception_real | NAV 与 VLA 均为真实接口，不回退本地模拟；显式按钮在非真机环境拒绝 |
+| 开始接待（导航真机＋操控真机）冰箱点版 | reception_real | 在 source_gate 真机环境确认机器人已在冰箱前（worksite_confirmed=true）。首个动作是开冰箱，后续核验、抓取、关门及经三个中转点运送到 1 号桌均沿用完整流程。任务快照登记独立的 .from_fridge SOP。 |
 | 开始接待（导航真机＋操控模拟） | reception_real_sim_manipulation | 真实 NAV；开门、抓取、关门及效果为本地模拟，不连接 VLA |
 | 开始接待（导航模拟＋操控真机） | reception_sim_navigation_real | NAV 全部在本地模拟，不查询或提交真实 NAV；VLA 业务直接调用真实接口，内部自行准备／执行／收尾；网关只选通 VLA |
 
 2026-11-12任务网页另增“单独测试关冰箱”，通过原publish_task／Runtime运行fridge.close_test v1，只从已绑定Skill的关门步骤派生close_fridge_test和核验。按钮直接复用现有“精调→生成轨迹关门→头图／双臂核验”，不进入接待、不派发NAV、开门、抓取或运送，也不增加精调后确认步骤。需当前source_gate真机环境及本次worksite_confirmed现场确认；普通接待或通用计划不能注入测试操作。取消、重试、未知结果及任务快照沿原机制保存，不创建新任务状态权威。具体执行语义见[单独测试关冰箱](接口说明_操控VLA.md#close-fridge-test)。
 
-第三种模式发布前由现场人员确认机器人已摆好冰箱作业姿态；source_gate 仅记录此业务确认，具体执行条件由 VLA 内部检查。以下作业证据与 300 秒有效期规则仅适用于 unified 模式：网页向原 publish_task 入口附带布尔 worksite_confirmed=true。大脑确认当前身体保持、记录本任务的机器人／SONIC 实例、唯一作业点及确认时间，随后派生 kind=operator_ready 的 worksite_evidence 传给 VLA。该确认最多有效 300 秒，绑定原任务和当前动作，重试／重启不延长；过期、实例或作业点改变仍阻止真实动作。模拟导航回执不进入真实到位证据，也不请求任何身体许可。这个模式仅支持同一冰箱作业点上的开门与抓取，不新增点位或另建任务状态机。
+导航模拟＋操控真机模式发布前由现场人员确认机器人已摆好冰箱作业姿态；source_gate 仅记录此业务确认，具体执行条件由 VLA 内部检查。以下作业证据与 300 秒有效期规则仅适用于 unified 模式：网页向原 publish_task 入口附带布尔 worksite_confirmed=true。大脑确认当前身体保持、记录本任务的机器人／SONIC 实例、唯一作业点及确认时间，随后派生 kind=operator_ready 的 worksite_evidence 传给 VLA。该确认最多有效 300 秒，绑定原任务和当前动作，重试／重启不延长；过期、实例或作业点改变仍阻止真实动作。模拟导航回执不进入真实到位证据，也不请求任何身体许可。这个模式仅支持同一冰箱作业点上的开门与抓取，不新增点位或另建任务状态机。
 
 模拟导航步骤明确标记“（模拟）”，保存 simulated=true、physical_execution=false、evidence_level=simulated_navigation。仅从原 Runtime 回执恢复，缺失保持 UNKNOWN；不能凭原请求补造成功。真实操控使用一次 finish 完成确认；VLA 内部暂停／收尾，成功后自动推进，完成页面显示“导航为模拟，未实际运送”。第一种模式是真实执行路由，不表示全部下游能力已经验收；真实持物导航仍核验当前持物业务证据和接收源，不由网关检查持物，不能用第三种模式的模拟运送作为实物搬运成功。
 

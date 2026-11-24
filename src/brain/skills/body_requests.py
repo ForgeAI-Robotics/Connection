@@ -24,7 +24,9 @@ def navigation_body(step: StepSpec, task_id: str, command_id: str) -> dict:
 
 def manipulation_body(step: StepSpec, task_id: str, command_id: str, navigation_command_id: str) -> dict:
     from contracts.vla import TEST_OPERATIONS
-    if step.kind in TEST_OPERATIONS:
+    if step.kind in TEST_OPERATIONS or (
+            step.kind in {'open_fridge', 'grasp_cola', 'close_fridge'} and not step.navigation_step_id
+            and not navigation_command_id):
         return dict(contract_version=CONTRACT_VERSION, command_id=command_id, task_id=task_id,
                     operation=step.kind, object_id=step.object_id, target_area=step.target_area)
     return {

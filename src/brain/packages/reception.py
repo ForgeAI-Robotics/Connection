@@ -39,6 +39,10 @@ ROS_SIM_MANIPULATION_SOP = {
     "triggers": ["开始接待（导航仿真＋操控模拟）"],
 }
 
+FRIDGE_START_TASK = '开始接待（导航真机＋操控真机）冰箱点版'
+FRIDGE_START_TRIGGERS = (FRIDGE_START_TASK, FRIDGE_START_TASK.replace('＋', '+'),
+                        '开始接待(导航真机+操控真机)冰箱点版')
+
 SIM_NAVIGATION_SOP = {
     'id': 'reception.fridge_pick.sim_navigation', 'version': '2',
     'description': '导航模拟＋操控真机：同一接待流程，导航不驱动机器人，开门、抓取与关门真实执行。',

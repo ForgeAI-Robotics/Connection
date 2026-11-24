@@ -11,6 +11,7 @@ from brain.adapters.execution import interpret_observation
 from brain.adapters.ports import build_port
 from brain.adapters.http_client import HttpContractError
 from brain.app import create_service
+from brain.packages.reception import FRIDGE_START_TASK
 from brain.packages.reception_skill import BASELINE_PATH
 from contracts.vla_direct import FIELDS
 from contracts.tasks import Rejected
@@ -168,7 +169,7 @@ class DirectVlaTests(unittest.TestCase):
         self.assertIsNone(third.dream)
         self.assertEqual(self.gate.puts,[])
 
-    def run_flow(self, *, simulated_nav=False):
+    def run_flow(self, *, simulated_nav=False, from_fridge=False, confirmed=True):
         self.setup_vla()
         if simulated_nav:self.port=DirectSimulatedNavigationAdapter(self.vla,self.control)
         self.config.update(brain={'reception_backend':'real','capture_timeline':False,
@@ -179,9 +180,14 @@ class DirectVlaTests(unittest.TestCase):
         env={k:str(self.root/name) for k,name in [('FQ_EXECUTION_STATE','execution.json'),
              ('FQ_EXECUTION_LOCK','execution.lock'),('FQ_EXECUTION_BLOCK','execution.blocked')]}
         with patch.dict(os.environ,env):
-            service.publish('开始接待（导航模拟＋操控真机）' if simulated_nav else '开始接待（导航真机＋操控真机）',
-                            'test-task',options={'reflect':False,'worksite_confirmed':True})
+            task = '开始接待（导航模拟＋操控真机）' if simulated_nav else '开始接待（导航真机＋操控真机）'
+            service.publish(FRIDGE_START_TASK if from_fridge else task, 'test-task',
+                            options={'reflect':False,'worksite_confirmed':confirmed})
+            if not confirmed:
+                return service
             rt=service.runtime
+            if from_fridge:
+                self.assertEqual(self.nav.posts, [])
             for operation in ('open_fridge','grasp_cola','close_fridge'):
                 self.assertEqual(rt.state,'waiting_human',rt.public_status())
                 cid=rt.record['open_command_id']
@@ -201,6 +207,20 @@ class DirectVlaTests(unittest.TestCase):
         self.run_flow()
         self.assertEqual(len(self.nav.posts),5);self.assertEqual(len(self.vla.posts),3)
         self.assertEqual([x['source'] for x in self.gate.puts],['vla','navigation'])
+
+    def test_fridge_start_opens_first_and_keeps_delivery_route(self):
+        rt = self.run_flow(from_fridge=True).runtime
+        self.assertEqual(rt.record['execution_backend'], 'reception_real')
+        self.assertEqual(rt.record['selection']['workflow_variant'], 'real_from_fridge')
+        self.assertNotIn('NAVIGATING_TO_FRIDGE', rt.record['phase_order'])
+        self.assertEqual([body['operation'] for body in self.vla.posts], ['open_fridge', 'grasp_cola', 'close_fridge'])
+        self.assertEqual([body['leg_index'] for body in self.nav.posts], [2, 3, 4, 5])
+
+    def test_fridge_start_requires_site_confirmation(self):
+        rt = self.run_flow(from_fridge=True, confirmed=False).runtime
+        self.assertEqual(rt.state, 'recovery_required')
+        self.assertEqual(self.nav.posts, [])
+        self.assertEqual(self.vla.posts, [])
 
     def test_manipulation_only_button_never_contacts_real_nav(self):
         self.run_flow(simulated_nav=True)

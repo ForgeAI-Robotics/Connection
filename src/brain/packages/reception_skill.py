@@ -95,6 +95,20 @@ class ReceptionSkill:
     def navigation_points(self):
         return {key: navigation_fields(point) for key, point in self.definition['points'].items()}
 
+    def phases_from_fridge(self):
+        steps = self.phases(real=True)
+        arrival = next(step for step in steps if step.kind == 'navigate')
+        result = []
+        for step in steps:
+            if step.step_id == arrival.step_id:
+                continue
+            if step.navigation_step_id == arrival.step_id:
+                step = replace(step, navigation_step_id='')
+                if step.kind == 'open_fridge':
+                    step = replace(step, handoff_before='', requires_gate=arrival.requires_gate)
+            result.append(step)
+        return tuple(result)
+
     def phases(self, *, nav_only=False, real=False):
         if real:
             if nav_only or not self.real_steps:

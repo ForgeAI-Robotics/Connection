@@ -81,6 +81,7 @@
             <div class="report-card" id="report-card"></div>
             <div class="btn-row" style="margin-top:10px">
                 <button id="task-start" disabled class="btn btn-sm" style="background:#0ea5e9;color:#fff" onclick="startReception('开始接待（导航真机＋操控真机）')">🤝 开始接待（导航真机＋操控真机）</button>
+                <button id="task-start-fridge" disabled class="btn btn-sm" style="background:#0369a1;color:#fff" onclick="startReception(this.textContent)">开始接待（导航真机＋操控真机）冰箱点版</button>
                 <button id="task-start-nav" disabled class="btn btn-sm" style="background:#0369a1;color:#fff" title="与左侧同一接待流程：真实导航，开冰箱和抓可乐使用本地模拟，不执行真实操控" onclick="startReception('开始接待（导航真机＋操控模拟）')">🧭 开始接待（导航真机＋操控模拟）</button>
                 <button id="task-start-vla" disabled class="btn btn-sm" style="background:#0f766e;color:#fff" title="导航只模拟；确认现场作业姿态后，开冰箱和抓可乐真实执行" onclick="startReception('开始接待（导航模拟＋操控真机）')">🦾 开始接待（导航模拟＋操控真机）</button>
                 <button id="task-fridge-test" disabled class="btn btn-sm" style="background:#7c3aed;color:#fff" onclick="startReception('单独测试关冰箱')">单独测试关冰箱</button>
@@ -299,11 +300,13 @@
             const ready = taskStatusKnown && !taskControlPending;
             const teachingFinish = active && isWaitingForTeachingFinish(displayedTask);
             document.getElementById('task-teaching').textContent = teachingFinish ? '结束示教' : '开始示教';
+            const canStart = ready && !taskSubmitting && !active && !displayedTask?.blocks_new_motion && !displayedTask?.control_recovery?.blocked;
             const enabled = {
-                start: ready && !taskSubmitting && !active && !displayedTask?.blocks_new_motion && !displayedTask?.control_recovery?.blocked,
-                'start-nav': ready && !taskSubmitting && !active && !displayedTask?.blocks_new_motion && !displayedTask?.control_recovery?.blocked,
-                'start-vla': ready && !taskSubmitting && !active && !displayedTask?.blocks_new_motion && !displayedTask?.control_recovery?.blocked,
-                'fridge-test': ready && !taskSubmitting && !active && !displayedTask?.blocks_new_motion && !displayedTask?.control_recovery?.blocked,
+                start: canStart,
+                'start-fridge': canStart,
+                'start-nav': canStart,
+                'start-vla': canStart,
+                'fridge-test': canStart,
                 teaching: ready && !taskSubmitting && (teachingFinish || (!active && !displayedTask?.blocks_new_motion)),
                 skip: ready && active && !!displayedTask?.can_skip,
                 pause: ready && active && (['running', 'verifying'].includes(state)
@@ -316,6 +319,7 @@
                 if (!button) continue;
                 button.disabled = !allowed;
                 const descriptions = {start: '同一接待流程；导航与操控均为真机', 'start-nav': '同一接待流程；导航真实，开门和抓可乐为模拟',
+                    'start-fridge': '从冰箱前开门开始，后续操控和运送均为真机',
                     'start-vla': '同一接待流程；导航仅模拟，开门和抓可乐真实执行，需现场作业确认',
                     'fridge-test': '直接复用精调、关门和核验；不执行导航、抓取或运送',
                     teaching: teachingFinish ? '归档当前示教任务' : '填写示教次数和流程名称',
@@ -388,6 +392,15 @@
                 document.getElementById('task-command-feedback').textContent = (preflight.warnings || []).join('\n');
                 const payload = {task: task};
                 if (teachingFinish) payload.target_task_id = st.task_id;
+                if (preflight.workflow_variant === 'real_from_fridge' ||
+                    task.normalize('NFKC') === document.getElementById('task-start-fridge').textContent.normalize('NFKC')) {
+                    if (preflight.workflow_variant !== 'real_from_fridge') {
+                        showTaskResponse(preflight, '当前大脑尚未提供冰箱点版，任务未提交。');
+                        return;
+                    }
+                    if (!window.confirm('请确认机器人已在冰箱前站稳。确认后将直接开冰箱，随后执行抓取、关门和真机运送。')) return;
+                    payload.worksite_confirmed = true;
+                }
                 if (task === '单独测试关冰箱') {
                     if (!window.confirm('将直接执行现有的精调、关门和核验流程。\n请确认定位已批准、机器人已站稳在冰箱点附近、冰箱门已打开、手部状态适合推门，现场已准备好。')) return;
                     payload.worksite_confirmed = true;

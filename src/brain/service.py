@@ -91,12 +91,22 @@ class BrainService:
         from contracts.planning import Plan
         from brain.reasoning import selection
         from brain.packages.registry import match_name
+        from brain.packages.reception import FRIDGE_START_TRIGGERS
         chosen = (self.select_call(runtime.record["task_desc"], options) if self.reasoner else
                   selection(match_name(runtime.record["task_desc"]) or "generic", "rules", "业务包选择"))
         if runtime.public_status()["state"] not in {"running", "paused"}:
             return Plan(())
         package = chosen["package"]
         backend = select_backend(self.config, package, mock=options.get("mock") is True)
+        if runtime.record['task_desc'].strip().rstrip('。！!，, ') in FRIDGE_START_TRIGGERS:
+            from brain.adapters.source_gate import source_gate_enabled
+            if (chosen.get('workflow_variant') != 'real_from_fridge' or backend != 'reception_real'
+                    or not source_gate_enabled(self.config)):
+                raise Rejected('冰箱点版需要真机接待流程和 source_gate 执行端')
+            if options.get('worksite_confirmed') is not True:
+                raise Rejected('请确认机器人已在冰箱前站稳，可以开始开门')
+            chosen = dict(chosen, worksite_confirmation=dict(source='operator_confirmation',
+                observed_at=options['worksite_confirmed_at'], reference='operator-worksite:'+runtime.record['task_id']))
         if chosen.get('workflow_variant') == 'fridge_close_test':
             from brain.adapters.source_gate import source_gate_enabled
             if backend != 'reception_real' or not source_gate_enabled(self.config):
@@ -193,7 +203,7 @@ class BrainService:
                 if unsupported:
                     raise Rejected('联合控制尚未接入这些动作，整份计划未派发: ' + ', '.join(unsupported))
             from brain.skills.native_vla import require_operations
-            if chosen.get('workflow_variant') == 'real' and chosen.get('vla_capabilities') is None:
+            if chosen.get('workflow_variant') in {'real', 'real_from_fridge'} and chosen.get('vla_capabilities') is None:
                 from brain.config_flags import kernel_enabled
                 if kernel_enabled(self.config):
                     raise Rejected('真机冰箱接待需要 VLA 明确声明 open_fridge/grasp_cola 能力，不能回退旧抓放')
