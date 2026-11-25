@@ -68,6 +68,16 @@ class VlaRemoteTests(unittest.TestCase):
         self.assertEqual(1, len(files))
         self.assertIn("AGENT_VLA_RUNTIME_STARTED", files[0].read_text(encoding="utf-8"))
 
+    def test_live_runner_writes_each_line_as_it_arrives(self):
+        completed = vla_remote._default_runner(
+            ["python3", "-c", "print('VLA_STAGE 相机', flush=True); print('VLA_STAGE O6', flush=True)"],
+            5,
+        )
+        self.assertEqual(completed.returncode, 0)
+        text = next(Path(self.logdir.name).glob("*/vla/monitor.log")).read_text(encoding="utf-8")
+        self.assertLess(text.index("VLA_STAGE 相机"), text.index("VLA_STAGE O6"))
+        self.assertEqual(text.count("VLA_STAGE 相机"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

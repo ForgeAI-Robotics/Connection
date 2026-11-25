@@ -312,6 +312,10 @@ venv/core/bin/python scripts/reception_skill.py --file /path/to/reception_skill.
 页面在 `running` 且当前尝试尚未登记下发时显示“等待下发当前步骤”，登记后显示“等待动作执行结果”，
 核验阶段显示“正在核验执行结果”。这些标签不声称导航已行走，真实下游受理和状态可在大脑日志核对。
 
+任务网页将接待流程中的开门和关门各展示为两行：“精调开冰箱站位／开冰箱”和“精调关冰箱站位／关冰箱”。现场摆放的冰箱点版开门只显示动作行。其余两行共用原步骤和原命令。状态接口在相应 subtask_list 项提供 door_operation，有匹配任务、命令及操作的 VLA 回执时提供 door_progress。实时阶段取自已有轮询，历史阶段取自该次尝试保存的回执。精调请求、精调中、到位待 O6 和动作执行分别显示；缺少分阶段证据时保留未确认。进度条、成功数、人工跳过、继续和重试仍按原任务步骤计算。
+
+网页在开门、抓取和关门动作后各显示一行核验，依次为“确认冰箱已打开且双手离开门”“确认已抓取可乐且双手离开门”“确认冰箱已关闭且双手离开门”。自动核验也单列。绿勾取自该核验步骤绑定的本次动作通过记录；人工跳过保留跳过标记。界面文案沿用已有视觉与手臂回位核验的结果。
+
 状态接口额外提供 `recovery_confirmation_enabled` 和 `advice_confirmations`。
 建议增加 `advice_id`、`step_id`、`control_command_id`、`execution_target`、`facts`，仍以 `applicable` 表示版本适用性。
 `facts` 来自任务快照，含原尝试、异常、查询回执和已建立事实；未知项不能推断为成功。
@@ -642,7 +646,7 @@ source_gate 模式下，“导航真机＋操控真机”走真实 NAV＋direct-
 | 按钮 | 任务后端 | 实际执行 |
 | --- | --- | --- |
 | 开始接待（导航真机＋操控真机） | reception_real | NAV 与 VLA 均为真实接口，不回退本地模拟；显式按钮在非真机环境拒绝 |
-| 开始接待（导航真机＋操控真机）冰箱点版 | reception_real | 在 source_gate 真机环境确认机器人已在冰箱前（worksite_confirmed=true）。首个动作是开冰箱，后续核验、抓取、关门及经三个中转点运送到 1 号桌均沿用完整流程。任务快照登记独立的 .from_fridge SOP。 |
+| 开始接待（导航真机＋操控真机）冰箱点版 | reception_real | 在 source_gate 真机环境确认机器人已在冰箱前（worksite_confirmed=true）。现场摆好位置与朝向后，大脑只发一条 open_fridge，附 start_position=operator_placed；VLA 跳过开门点检查与精调，网页第一项操控显示“开冰箱”。后续核验、抓取、关门及经三个中转点运送到 1 号桌均沿用完整流程。任务快照登记独立的 .from_fridge SOP。 |
 | 开始接待（导航真机＋操控模拟） | reception_real_sim_manipulation | 真实 NAV；开门、抓取、关门及效果为本地模拟，不连接 VLA |
 | 开始接待（导航模拟＋操控真机） | reception_sim_navigation_real | NAV 全部在本地模拟，不查询或提交真实 NAV；VLA 业务直接调用真实接口，内部自行准备／执行／收尾；网关只选通 VLA |
 

@@ -47,19 +47,20 @@ const handler = fs.readFileSync(0, 'utf8');
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertNotIn('id="vla-verifier"', page)
 
-    def test_auto_grasp_renders_one_step_without_manual_completion_button(self):
+    def test_auto_grasp_shows_separate_pending_check_without_manual_completion_button(self):
         from tests.brain.test_advice_presentation import AdvicePresentationTests
         AdvicePresentationTests().run_browser("""
 const vlaFinishIntents=new Map();
 data.state='waiting_human';data.blocked_reason='vla_effect_confirmation';data.failure_detail=null;
 data.vla_confirmation={command_id:'grasp-1',operation:'grasp_cola',execution_mode:'direct',state:'running',auto_verification:true};
 data.subtask_list=[{step_id:'VLA_GRASP_COLA',subtask:'抓取可乐并后退撤离',display_name:'抓取可乐并后退撤离',status:'pending'}];
-data.total=1;data.phase='VLA_GRASP_COLA';
+data.subtask_list.push({step_id:'VERIFYING_COLA_GRASP',display_name:'确认已抓取可乐且双手离开门',done:false,status:'pending'});
+data.total=2;data.phase='VLA_GRASP_COLA';
 renderTaskProgress(data);
 const html=nodes['task-progress'].innerHTML;
 assert(html.includes('自动核验中'));
 for (const text of ['确认冰箱已打开且双手离门','查询操控原命令','暂停策略','策略暂停不是姿态冻结','最近核验：']) assert(!html.includes(text),text);
-assert(!html.includes('确认后退撤离完成且可乐仍在手'));
+assert(html.indexOf('确认已抓取可乐且双手离开门') > html.indexOf('抓取可乐并后退撤离'));
 assert(!html.includes('onclick=\"confirmVlaCompletion()\"'));
 """)
 

@@ -29,7 +29,10 @@ class DirectVla(FakeVla):
         raise AssertionError('No remote VLA readiness checks from brain')
 
     def submit_task(self, body):
-        assert set(body) == set(FIELDS), body
+        expected = set(FIELDS)
+        if body.get('operation') == 'open_fridge' and body.get('start_position') == 'operator_placed':
+            expected.add('start_position')
+        assert set(body) == expected, body
         super().submit_task(body)
         self.commands[body['command_id']]['execution_mode'] = 'direct'
         return dict(accepted=True, command_id=body['command_id'], task_id=body['task_id'])
@@ -205,6 +208,7 @@ class DirectVlaTests(unittest.TestCase):
 
     def test_full_real_workflow_nav_open_grasp_nav_and_no_repeated_vla_switch(self):
         self.run_flow()
+        self.assertTrue(all('start_position' not in body for body in self.vla.posts))
         self.assertEqual(len(self.nav.posts),5);self.assertEqual(len(self.vla.posts),3)
         self.assertEqual([x['source'] for x in self.gate.puts],['vla','navigation'])
 
@@ -213,6 +217,9 @@ class DirectVlaTests(unittest.TestCase):
         self.assertEqual(rt.record['execution_backend'], 'reception_real')
         self.assertEqual(rt.record['selection']['workflow_variant'], 'real_from_fridge')
         self.assertNotIn('NAVIGATING_TO_FRIDGE', rt.record['phase_order'])
+        self.assertEqual([body.get('start_position') for body in self.vla.posts], ['operator_placed', None, None])
+        self.assertEqual([row['door_operation'] for row in rt.public_status()['subtask_list']
+                          if row.get('start_position') == 'operator_placed'], ['open_fridge'])
         self.assertEqual([body['operation'] for body in self.vla.posts], ['open_fridge', 'grasp_cola', 'close_fridge'])
         self.assertEqual([body['leg_index'] for body in self.nav.posts], [2, 3, 4, 5])
 

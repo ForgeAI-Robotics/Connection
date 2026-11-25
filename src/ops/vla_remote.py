@@ -55,16 +55,20 @@ def history() -> str:
     return "\n".join(_HISTORY)
 
 
+_RECORD_LOCK = threading.Lock()
+
+
 def record(line: str) -> None:
     stamp = datetime.now().astimezone().strftime("%H:%M:%S")
     formatted = f"[{stamp}] {line}"
-    _HISTORY.append(formatted)
-    try:
-        from shared.log_setup import append_monitor_log
+    with _RECORD_LOCK:
+        _HISTORY.append(formatted)
+        try:
+            from shared.log_setup import append_monitor_log
 
-        append_monitor_log("vla", formatted, stamped=True)
-    except OSError:
-        return
+            append_monitor_log("vla", formatted, stamped=True)
+        except OSError:
+            return
 
 
 # Opt-in monitoring capture prepared on the VLA host. Preflight + source must
@@ -149,16 +153,43 @@ def command_argv(remote: str, timeout: float) -> tuple[list[str], float, dict[st
     return argv, timeout, env
 
 
+def _pump(stream, sink: list[str]) -> None:
+    try:
+        for line in iter(stream.readline, ""):
+            sink.append(line)
+            text = line.rstrip("\n")
+            if text.strip():
+                record(text)
+    finally:
+        stream.close()
+
+
 def _default_runner(
     argv: list[str], timeout: float, env: Optional[dict[str, str]] = None
 ) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        argv,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-        env=env,
+    """Stream each output line into the panel log while the launcher is still running."""
+    process = subprocess.Popen(
+        argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, bufsize=1,
+    )
+    stdout, stderr = [], []
+    pumps = [
+        threading.Thread(target=_pump, args=(process.stdout, stdout), daemon=True),
+        threading.Thread(target=_pump, args=(process.stderr, stderr), daemon=True),
+    ]
+    for pump in pumps:
+        pump.start()
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
+        for pump in pumps:
+            pump.join(timeout=2)
+        raise
+    for pump in pumps:
+        pump.join(timeout=5)
+    return subprocess.CompletedProcess(
+        argv, process.returncode, "".join(stdout), "".join(stderr),
     )
 
 
@@ -458,6 +489,7 @@ def _run_action(action: str, *, runner: Optional[Runner] = None):
     else:
         record(f"远程执行 VLA {action}")
     record(_sanitize_argv(argv))
+    streamed = runner is None
     try:
         completed = (runner or _default_runner)(argv, timeout, env)
     except subprocess.TimeoutExpired as exc:
@@ -475,12 +507,14 @@ def _run_action(action: str, *, runner: Optional[Runner] = None):
         if part and part.strip()
     )
     if completed.returncode != 0:
-        if output:
+        if output and not streamed:
             record(f'ssh 退出码 {completed.returncode} ' + output)
+        elif streamed:
+            record(f'ssh 退出码 {completed.returncode}')
         message = _action_failure_message(action, completed)
         record(message)
         raise RuntimeError(message)
-    if output:
+    if output and not streamed:
         record(output)
     result = _action_result(action, completed.stdout or '')
     record(result['message'])

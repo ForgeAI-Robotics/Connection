@@ -105,7 +105,8 @@ class ReceptionSkill:
             if step.navigation_step_id == arrival.step_id:
                 step = replace(step, navigation_step_id='')
                 if step.kind == 'open_fridge':
-                    step = replace(step, handoff_before='', requires_gate=arrival.requires_gate)
+                    step = replace(step, handoff_before='', requires_gate=arrival.requires_gate,
+                                   parameters={**step.parameters, 'start_position': 'operator_placed'})
             result.append(step)
         return tuple(result)
 

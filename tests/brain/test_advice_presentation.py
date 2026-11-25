@@ -10,6 +10,7 @@ class AdvicePresentationTests(unittest.TestCase):
     def run_browser(self, script):
         page = Path('src/entries/web/templates/index.html').read_text()
         code = page[page.index('        function renderAttemptHistory'):page.index("        let reportContext =")]
+        code = page[page.index('        function isWaitingForTeachingFinish'):page.index('        function updateTaskButtons')] + code
         setup = '''const assert=require('assert'); let taskControlPending=false, pendingTaskControl=null;
 let displayedTask, taskReceiptId=null, taskNoticeContext=null, taskSubmitting=false;
 const nodes={}; const document={getElementById(id){return nodes[id] ||= {style:{},innerHTML:'',textContent:''}}};

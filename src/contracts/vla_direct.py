@@ -60,6 +60,10 @@ def business_request(body):
     if (result['contract_version'] != CONTRACT_VERSION or result['operation'] not in NATIVE_OPERATIONS
             or not all(machine_id(result[k]) for k in ('task_id', 'command_id', 'object_id', 'target_area'))):
         raise ValueError('VLA direct-v1 业务请求无效')
+    if 'start_position' in body:
+        if result['operation'] != 'open_fridge' or body['start_position'] != 'operator_placed':
+            raise ValueError('仅支持现场摆放后的开门')
+        result['start_position'] = body['start_position']
     return result
 
 

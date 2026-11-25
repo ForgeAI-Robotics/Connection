@@ -221,8 +221,12 @@ class RuntimeDoorTests(unittest.TestCase):
         self.assertEqual(self.vla.finish_posts,2)
         self.assertNotIn('clear_of_fridge',result['evidence'])
         displayed=rt.public_status()['subtask_list']
-        self.assertEqual(len(displayed),10)
-        self.assertNotIn('VERIFYING_COLA_GRASP',[x['step_id'] for x in displayed])
+        self.assertEqual(len(displayed),11)
+        ids = [x['step_id'] for x in displayed]
+        verify = displayed[ids.index('VLA_GRASP_COLA') + 1]
+        self.assertEqual(verify['step_id'], 'VERIFYING_COLA_GRASP')
+        self.assertEqual(verify['display_name'], '确认已抓取可乐且双手离开门')
+        self.assertTrue(verify['done'] and verify['effect_verified'])
         self.assertEqual(rt.record['steps']['VERIFYING_COLA_GRASP']['status'],'done')
 
     def test_grasp_cleanup_failure_does_not_dispatch_delivery(self):

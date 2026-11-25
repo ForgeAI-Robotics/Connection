@@ -398,7 +398,7 @@
                         showTaskResponse(preflight, '当前大脑尚未提供冰箱点版，任务未提交。');
                         return;
                     }
-                    if (!window.confirm('请确认机器人已在冰箱前站稳。确认后将直接开冰箱，随后执行抓取、关门和真机运送。')) return;
+                    if (!window.confirm('请确认机器人已在冰箱前按开门位置和朝向摆好并站稳。本次将跳过开门站位检查和精调，直接开冰箱，随后执行抓取、关门和真机运送。')) return;
                     payload.worksite_confirmed = true;
                 }
                 if (task === '单独测试关冰箱') {
@@ -566,6 +566,43 @@
             return JSON.stringify([data?.task_id, data?.state, data?.control_step_id, data?.control_command_id]);
         }
 
+        function doorProgressRows(task, data) {
+            if (!task.door_operation) return [task];
+            const opening = task.door_operation === 'open_fridge';
+            const name = opening ? '开冰箱' : '关冰箱';
+            const receipt = task.door_progress || {};
+            const atStep = (data.phase || data.control_step_id) === task.step_id;
+            const skipped = task.status === 'skipped' || task.status === 'blocked';
+            const failed = task.status === 'failure';
+            const success = task.status === 'success' && task.done;
+            const active = atStep && !data.terminal && !skipped && !failed && !success;
+            const aligned = receipt.alignment === 'ready';
+            const alignFailed = receipt.alignment === 'failed';
+            const row = (display_name, status, note) => ({...task, display_name, status,
+                done: ['success', 'skipped', 'blocked'].includes(status), stage_note: note});
+            let alignNote = '', doorNote = '';
+            if (active) {
+                if (receipt.alignment === 'aligning') alignNote = data.state === 'paused' ? '已暂停' : '精调中';
+                else if (receipt.alignment === 'requested') alignNote = '已请求精调';
+                else if (!aligned && receipt.door_started) alignNote = '精调结果未确认';
+                else if (!aligned && data.current_command?.command_id) alignNote = '等待精调回执';
+                if (receipt.waiting_o6) doorNote = '等待 O6 就绪';
+                else if (receipt.door_started) {
+                    if (data.state === 'paused') doorNote = '已暂停';
+                    else if (data.vla_confirmation?.state === 'waiting_result_confirmation') doorNote = '等待效果确认';
+                    else doorNote = receipt.door_running ? '执行中' : '已开始';
+                } else if (aligned) doorNote = '等待动作开始';
+            } else if (!aligned && !alignFailed && (success || failed)) {
+                alignNote = '精调结果未确认';
+            }
+            if (failed && !alignFailed && !receipt.door_started) doorNote = '原命令失败，动作开始未确认';
+            const alignment = row('精调' + name + '站位',
+                aligned ? 'success' : alignFailed ? 'failure' : skipped ? task.status : 'pending',
+                alignNote);
+            const action = row(name, failed && !receipt.door_started ? 'pending' : task.status, doorNote);
+            return opening && task.start_position === 'operator_placed' ? [action] : [alignment, action];
+        }
+
         function renderTaskProgress(data) {
             displayedTask = data;
             taskStatusKnown = true;
@@ -652,7 +689,7 @@
             }
             const barCls = recovery || skippedCount ? 'task-bar-fill recovery' : (anyFailed ? 'task-bar-fill fail' : 'task-bar-fill');
             let html = `<div class="task-progress-header">
-                <span>${taskText(taskName)} · 成功 ${completed}/${total} · 跳过 ${skippedCount} · 未完成 ${remaining}${data.execution_backend === 'reception_protocol' ? ' · 导航／操控模拟' : data.execution_backend === 'reception_simple' ? ' · SIMPLE 物理仿真' : ''}</span>
+                <span>${taskText(taskName)} · ${tasks.some(t => t.door_operation) ? '任务步骤 ' : ''}成功 ${completed}/${total} · 跳过 ${skippedCount} · 未完成 ${remaining}${data.execution_backend === 'reception_protocol' ? ' · 导航／操控模拟' : data.execution_backend === 'reception_simple' ? ' · SIMPLE 物理仿真' : ''}</span>
                 <span class="${statusCls}">${taskText(statusLabel)}</span>
             </div>
             <div class="task-bar"><div class="${barCls}" style="width:${pct}%"></div></div>`;
@@ -676,7 +713,12 @@
             }
             if (!data.terminal && !['failed', 'succeeded', 'cancelled'].includes(data.state) && !recovery && (phase || reason)) {
                 const lines = [];
-                if (phase) lines.push('当前步骤：' + taskPhase(phase));
+                if (phase) {
+                    const door = tasks.find(t => t.step_id === phase && t.door_operation);
+                    const rows = door && doorProgressRows(door, data);
+                    const current = rows?.[1].stage_note ? rows[1] : rows?.find(t => t.stage_note && !t.done);
+                    lines.push('当前步骤：' + (current ? current.display_name + ' · ' + current.stage_note : taskPhase(phase)));
+                }
                 if (reason && ['paused', 'waiting_human'].includes(data.state)) lines.push('原因：' + taskReason(reason));
                 html += '<div style="margin:10px 0;padding:10px 12px;background:#0f172a;border-radius:8px;font-size:13px;line-height:1.6">'
                     + lines.map(taskText).join('<br>') + '</div>';
@@ -684,7 +726,7 @@
 
             html += renderRecoveryAdvice(data);
             html += renderAttemptHistory(data);
-            for (const t of (data.subtask_list || [])) {
+            for (const t of tasks.flatMap(task => doorProgressRows(task, data))) {
                 const skipped = t.status === 'skipped';
                 const blocked = t.done && (t.status === 'blocked' || skipped);
                 const failed = t.status === 'failure' || (t.done && t.status && t.status !== 'success' && t.status !== 'blocked' && !skipped);
@@ -711,7 +753,7 @@
                 }
                 html += `<div class="subtask-item ${cls}">
                     <div class="check" style="${checkStyle}">${checkIcon}</div>
-                    <span class="subtask-text">${taskText(t.display_name || data.phase_labels?.[t.step_id] || TASK_LABELS.phases[t.step_id] || TASK_LABELS.phases[t.subtask] || t.subtask)}${t.simulated ? '（模拟）' : ''}${insertedTag}${blockedTag}</span>
+                    <span class="subtask-text">${taskText(t.display_name || data.phase_labels?.[t.step_id] || TASK_LABELS.phases[t.step_id] || TASK_LABELS.phases[t.subtask] || t.subtask)}${t.simulated ? '（模拟）' : ''}${insertedTag}${blockedTag}${t.stage_note ? ' · ' + taskText(t.stage_note) : ''}</span>
                     <span class="subtask-robot">${taskText(t.robot_name)}</span>
                 </div>`;
             }

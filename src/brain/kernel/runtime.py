@@ -24,6 +24,7 @@ from contracts.tasks import (
 from brain.kernel.memory import append_observation, event_window_settings, read_subject
 from contracts.steps import step_spec_dict, steps_from_specs
 from contracts.submission import submission_refusal, refusal_observation
+from brain.observability.door_progress import door_receipt
 from brain.kernel.runner import Runner
 from brain.kernel.verifier import Verifier
 from shared.task_text import failure_text, phase_labels, scope_manipulation_advice
@@ -116,7 +117,14 @@ def _failure_receipt(raw):
             if key in raw}
 
 
-def status_from_record(record) -> dict:
+_RECEPTION_VERIFICATION_LABELS = {
+    'open_fridge': '确认冰箱已打开且双手离开门',
+    'grasp_cola': '确认已抓取可乐且双手离开门',
+    'close_fridge': '确认冰箱已关闭且双手离开门',
+}
+
+
+def status_from_record(record, *, live_door_receipt=None) -> dict:
     state = (record or {}).get("state")
     terminal = state in TERMINAL_STATES
     advice = scope_manipulation_advice(deepcopy((record or {}).get("recovery_advice")), record)
@@ -133,9 +141,14 @@ def status_from_record(record) -> dict:
     failure_history = []
     retry_count = 0
     manual_retry_count = 0
-    for order, spec in enumerate((record or {}).get("phase_specs") or [], 1):
-        if (auto_grasp and spec.get('kind') == 'verify' and order > 1
-                and record['phase_specs'][order-2].get('kind') == 'grasp_cola'):
+    labels = phase_labels(record)
+    specs = (record or {}).get("phase_specs") or []
+    for index, spec in enumerate(specs):
+        previous = specs[index - 1] if index and spec.get('kind') == 'verify' else {}
+        verification_label = None
+        if record.get('package') == 'reception':
+            verification_label = _RECEPTION_VERIFICATION_LABELS.get(previous.get('kind'))
+        elif auto_grasp and previous.get('kind') == 'grasp_cola':
             continue
         bucket = (record or {}).get("steps", {}).get(spec["step_id"]) or {}
         attempts = bucket.get("attempts") or []
@@ -188,8 +201,33 @@ def status_from_record(record) -> dict:
                       "evidence_level": evidence.get("reported_evidence_level") or evidence.get("grade"),
                       "effect_verified": not manual_skip and (verdict == "PASS" or (spec.get("kind") == "verify"
                           and marker == "done" and bool(bucket.get("verified_attempt_id"))))})
+        if verification_label:
+            labels[spec['step_id']] = verification_label
+            source_attempts = (record.get('steps', {}).get(previous['step_id']) or {}).get('attempts') or []
+            verified_id = bucket.get('verified_attempt_id')
+            verified = bool(marker == 'done' and verified_id and source_attempts
+                            and source_attempts[-1].get('attempt_id') == verified_id
+                            and source_attempts[-1].get('verdict') == 'PASS')
+            row = tasks[-1]
+            row.update(display_name=verification_label, effect_verified=verified)
+            if marker == 'skipped':
+                row.update(done=True, skipped=True, status='blocked')
+            elif not manual_skip and row['status'] not in {'failure', 'unknown'}:
+                row.update(done=verified, status='success' if verified else 'pending')
+        if record.get('package') == 'reception' and spec.get('kind') in ('open_fridge', 'close_fridge'):
+            operation = spec['kind']
+            tasks[-1]['door_operation'] = operation
+            if operation == 'open_fridge' and (spec.get('parameters') or {}).get('start_position') == 'operator_placed':
+                tasks[-1]['start_position'] = 'operator_placed'
+            identity = (record.get('task_id'), latest.get('command_id'), operation)
+            saved = door_receipt(evidence.get('downstream'))
+            # Terminal attempts use their own durable evidence, never an earlier live poll.
+            receipts = (saved,) if latest.get('finished') or latest.get('verdict') else (live_door_receipt, saved)
+            for receipt in receipts:
+                if receipt and receipt[0] == identity:
+                    tasks[-1]['door_progress'] = receipt[1].copy()
+                    break
     cursor = int((record or {}).get("cursor") or 0)
-    specs = (record or {}).get("phase_specs") or []
     current = specs[cursor] if 0 <= cursor < len(specs) else {}
     attempts = ((record or {}).get("steps", {}).get(current.get("step_id")) or {}).get("attempts") or []
     progress = (attempts[-1].get("progress") or {}) if attempts else {}
@@ -267,7 +305,7 @@ def status_from_record(record) -> dict:
         "execution_active": state == "running",
         "source": "kernel",
         "subtask_list": tasks,
-        "phase_labels": phase_labels(record),
+        "phase_labels": labels,
         "completed": sum(item["done"] for item in tasks),
         "total": len(tasks),
         "task_type": (record or {}).get("package"),

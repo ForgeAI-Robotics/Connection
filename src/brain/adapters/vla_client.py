@@ -10,6 +10,7 @@ from datetime import datetime
 
 from .http_client import HttpClient, HttpContractError
 
+from brain.observability.door_progress import door_receipt
 from shared.brain_journal import CallBook, summarize_vla_request
 
 
@@ -32,6 +33,8 @@ class VlaClient:
         )
         self.contract_version = contract_version
         self.calls = CallBook("vla")
+        # Only the current poll is needed for live display; terminal evidence is in Runtime.
+        self.latest_door_receipt = None
         self._wait_abandoned = threading.Event()
 
     def abandon_waits(self):
@@ -97,7 +100,7 @@ class VlaClient:
         try:
             body = self.http.request_json(
                 "POST",
-                "/v1/vla/tasks",
+                "/v1/vla/tasks/open-from-fridge" if payload.get("start_position") == "operator_placed" else "/v1/vla/tasks",
                 payload,
                 accepted_statuses=(200, 202),
             )[0]
@@ -149,6 +152,10 @@ class VlaClient:
         quoted = urllib.parse.quote(str(command_id), safe="")
         body = self.http.request_json(
             "GET", f"/v1/vla/tasks/{quoted}")[0]
+        if isinstance(body, dict) and body.get('command_id') == command_id:
+            receipt = door_receipt(body)
+            if receipt is not None:
+                self.latest_door_receipt = receipt
         self.calls.observe(command_id, body)
         return body
 

@@ -107,6 +107,12 @@ class SourceGateControl:
                 or (target.get('body_control') or {}).get('gateway_base_url') != self.binding['gateway']
                 or self.config['reception_real'].get('kernel_enabled') is not True):
             raise ControlError('NOT_SCHEDULED', '当前 Runtime 未允许此执行命令')
+        if 'start_position' in body:
+            selection = record.get('selection') or {}
+            if (request.get('skill') != 'open_fridge' or record.get('execution_backend') != 'reception_real'
+                    or selection.get('workflow_variant') != 'real_from_fridge'
+                    or not selection.get('worksite_confirmation')):
+                raise ControlError('NOT_SCHEDULED', '现场摆放开门仅适用于已确认站位的冰箱点版')
         nav = request.get('skill') == 'navigate'
         if not nav and request.get('skill') not in NATIVE_OPERATIONS:
             raise ControlError('UNSUPPORTED_CONTROL_SKILL', '只支持导航、开门和抓可乐')

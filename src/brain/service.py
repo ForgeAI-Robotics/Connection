@@ -443,7 +443,9 @@ class BrainService:
 
     def status(self):
         from brain.service_support import status_view
-        result = status_view(self.config, None)
+        port = getattr(self.runtime, 'port', None)
+        live = getattr(getattr(port, 'vla', None), 'latest_door_receipt', None)
+        result = status_view(self.config, None, live_door_receipt=live)
         result["recovery_confirmation_enabled"] = (
             ((self.config.get("brain") or {}).get("reasoning") or {}).get("confirm_recovery_advice") is True)
         return result

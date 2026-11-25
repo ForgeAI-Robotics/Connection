@@ -101,17 +101,17 @@ def control_task(config, action, *, port=None, runtime=None, step_id=None):
         return {"accepted": False, "error": str(exc), "state": state}, runtime
 
 
-def peek_status(config):
+def peek_status(config, *, live_door_receipt=None):
     record = load_existing(runtime_dir(config))
     if not record:
         return None
-    return status_from_record(record)
+    return status_from_record(record, live_door_receipt=live_door_receipt)
 
 
-def status_view(config, runtime):
+def status_view(config, runtime, *, live_door_receipt=None):
     if runtime is not None:
         return runtime.public_status()
-    loaded = peek_status(config)
+    loaded = peek_status(config, live_door_receipt=live_door_receipt)
     if loaded is not None:
         return loaded
     return {
