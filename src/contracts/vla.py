@@ -4,7 +4,7 @@ import re
 
 TEST_OPERATIONS = frozenset({'close_fridge_test'})
 CLOSE_OPERATIONS = frozenset({'close_fridge', 'close_fridge_test'})
-NATIVE_OPERATIONS = frozenset({'open_fridge', 'grasp_cola', 'close_fridge'}) | TEST_OPERATIONS
+NATIVE_OPERATIONS = frozenset({'open_fridge', 'grasp_cola', 'close_fridge', 'place_cola'}) | TEST_OPERATIONS
 MANIPULATION_OPERATIONS = NATIVE_OPERATIONS | {'pick', 'place'}
 HOLDING_SCHEMA = 'g1/o6-holding-evidence/v1'
 VISUAL_ARM_GRASP_CONTRACT = 'fq/vla-grasp-cola-wrist-return-evidence/v2'
@@ -41,6 +41,8 @@ def validate_request(body):
         raise ValueError('新 VLA 动作合同无效')
     if not all(machine_id(body[k]) for k in ('task_id', 'command_id', 'object_id', 'target_area')):
         raise ValueError('新 VLA 动作需要 1–128 位机器标识')
+    if body['operation'] == 'place_cola' and (body['target_area'], body['object_id']) != ('table_1', 'cola_can_1'):
+        raise ValueError('放可乐只接受已登记的 1 号桌和可乐')
     if body['operation'] in TEST_OPERATIONS:
         return
     proof = body['navigation_proof']
@@ -106,6 +108,10 @@ def validate_evidence(operation, object_id, evidence, ready_at):
         else:
             valid = (evidence.get('object_grasped') is True and evidence.get('holding') == object_id
                      and evidence.get('clear_of_fridge') is True)
+    elif operation == 'place_cola':
+        valid = (evidence.get('source') == 'operator_observation' and not evidence.get('visual_contract')
+                 and evidence.get('object_at_target') is True and evidence.get('released') is True
+                 and evidence.get('hands_clear_of_object') is True)
     else:
         valid = False
     if not valid:

@@ -651,8 +651,8 @@ source_gate 模式下，“导航真机＋操控真机”走真实 NAV＋direct-
 | 按钮 | 任务后端 | 实际执行 |
 | --- | --- | --- |
 | 开始接待（导航真机＋操控真机） | reception_real | NAV 与 VLA 均为真实接口，不回退本地模拟；显式按钮在非真机环境拒绝 |
-| 开始接待（导航真机＋操控真机）冰箱点版 | reception_real | 在 source_gate 真机环境确认机器人已在冰箱前（worksite_confirmed=true）。现场摆好位置与朝向后，大脑只发一条 open_fridge，附 start_position=operator_placed；VLA 跳过开门点检查与精调，网页第一项操控显示“开冰箱”。后续核验、抓取、关门及经三个中转点运送到 1 号桌均沿用完整流程。任务快照登记独立的 .from_fridge SOP。 |
-| 开始接待（导航真机＋操控模拟） | reception_real_sim_manipulation | 真实 NAV；开门、抓取、关门及效果为本地模拟，不连接 VLA |
+| 开始接待（导航真机＋操控真机）冰箱点版 | reception_real | 在 source_gate 真机环境确认机器人已在冰箱前（worksite_confirmed=true）。现场摆好位置与朝向后，大脑只发一条 open_fridge，附 start_position=operator_placed；VLA 跳过开门点检查与精调，网页第一项操控显示“开冰箱”。后续核验、抓取、关门、经三个中转点运送和到桌放可乐均沿用完整流程。任务快照登记独立的 .from_fridge SOP。 |
+| 开始接待（导航真机＋操控模拟） | reception_real_sim_manipulation | 真实 NAV；开门、抓取、关门、放可乐及效果为本地模拟，不连接 VLA |
 | 开始接待（导航模拟＋操控真机） | reception_sim_navigation_real | NAV 全部在本地模拟，不查询或提交真实 NAV；VLA 业务直接调用真实接口，内部自行准备／执行／收尾；网关只选通 VLA |
 
 2026-11-12任务网页另增“单独测试关冰箱”，通过原publish_task／Runtime运行fridge.close_test v1，只从已绑定Skill的关门步骤派生close_fridge_test和核验。按钮直接复用现有“精调→生成轨迹关门→头图／双臂核验”，不进入接待、不派发NAV、开门、抓取或运送，也不增加精调后确认步骤。需当前source_gate真机环境及本次worksite_confirmed现场确认；普通接待或通用计划不能注入测试操作。取消、重试、未知结果及任务快照沿原机制保存，不创建新任务状态权威。具体执行语义见[单独测试关冰箱](接口说明_操控VLA.md#close-fridge-test)。
@@ -667,16 +667,17 @@ source_gate 模式下，“导航真机＋操控真机”走真实 NAV＋direct-
 初始化 → 读取现场 → 导航到冰箱前
 → open_fridge → 原头图／双臂回位核验 → 自动收尾、核验
 → grasp_cola（抓取、收手、后退）→ 双腕确认持物＋双臂回位保持 → 自动收尾、核验
-→ close_fridge（原Harness阈值精调 → 生成SMPL轨迹关门）
+→ close_fridge（原 Harness 精调 → 录制 Token 回放关门）
 → 单张头图宽松确认基本关闭＋原双臂回位保持 → 自动收尾、核验
-→ 中转点 1 → 中转点 2 → 前进到中转点 3 → 1 号桌 → 结束（仍持有可乐）
+→ 中转点 1 → 中转点 2 → 前进到中转点 3 → 1 号桌到达核验
+→ place_cola → 确认可乐已放稳且双手撤离 → 结束
 ```
 
 2026-11-26 源码中的真机流程在中转点 2 朝向通道（约 −79.5°），随后以 `forward_path` 导航到中转点 3。两个点的平面坐标及中转点 3 的到达朝向保持原值。新任务读取更新后的路线，已创建任务使用各自保存的快照。
 
-首点直接引用 `points.table2`，保持 `target_id=table_2` 及现有真机坐标。开门与抓取引用同一个原 NAV command_id，开门与抓取之间没有第二次导航；抓取核验后新增独立close_fridge命令及VERIFYING_FRIDGE_CLOSED，关门终态核验PASS后沿中转点1、2、3和1号桌的原路线运送，不执行放置。关门沿用原NAV业务关联，精调由同一VLA命令内部完成，不插入第二次NAV；同任务持物记录保留，关闭失败／视觉未知不自动运送。目标、生成资产及阈值统一见[操控接口](接口说明_操控VLA.md#close-fridge-generated)。direct-v1 不向 VLA 发送旧导航证明；VLA 自行核查当前作业条件。原导航业务关联保留在 Runtime，不伪造到位或自动重走；旧后端的证明回查规则按对应合同处理。自动流程要求开门PASS、已核验抓取效果和关门PASS；当前双腕／双臂v2凭原成功核验与已释放发布通路进入NAV，不再以O6 signed holding作第三条件，旧合同仍按原持物证明核对；人工跳过则按第8.3节以本任务条件假设放行开门／持物业务前置，不要求另有VLM或VLA持物成功记录，执行端当前故障仍通过原接口报告。到达 1 号桌后仍检查导航结果、停止和持物记录，成功不代表已放到桌面。持物记录保留为 `cola_can_1`。旧 v1 三动作任务保留原快照，不自动增加导航段。
+首点直接引用 `points.table2`，保持 `target_id=table_2` 及现有真机坐标。开门与抓取引用同一个原 NAV command_id，开门与抓取之间没有第二次导航；抓取核验后新增独立close_fridge命令及VERIFYING_FRIDGE_CLOSED，关门终态核验PASS后沿中转点1、2、3和1号桌的原路线运送。关门沿用原NAV业务关联，精调由同一VLA命令内部完成，不插入第二次NAV；同任务持物记录保留，关闭失败／视觉未知不自动运送。目标、生成资产及阈值统一见[操控接口](接口说明_操控VLA.md#close-fridge-generated)。direct-v1 不向 VLA 发送旧导航证明；VLA 自行核查当前作业条件。原导航业务关联保留在 Runtime，不伪造到位或自动重走；旧后端的证明回查规则按对应合同处理。自动流程要求开门PASS、已核验抓取效果和关门PASS；当前双腕／双臂v2凭原成功核验与已释放发布通路进入NAV，不再以O6 signed holding作第三条件，旧合同仍按原持物证明核对；人工跳过则按第8.3节以本任务条件假设放行开门／持物业务前置，不要求另有VLM或VLA持物成功记录，执行端当前故障仍通过原接口报告。v4 在 1 号桌导航核验 PASS 后提交同任务的 `place_cola`，引用该桌的原导航命令。回放完成后点「确认可乐已放稳且双手撤离」，原 finish、停止和效果核验通过后清除持物状态并结束。模拟导航＋真机操控继续在冰箱作业点执行操控。旧 v1–v3 任务使用各自保存的快照。
 
-新任务将 `workflow_variant=real`、独立 SOP 身份及包含真机分支的完整定义绑定进 `selection`。真机环境的目录／模型选择按此范围判断；要求放到桌面的接待不能截断为运送成功。新v3流程的三个操控动作必须明确可用，旧能力接口缺失不能将本分支回退成 pick/place。当前真机分支不依赖通用任务的 `native_vla` 额外点位配置。
+新任务将 `workflow_variant=real`、独立 SOP 身份及包含真机分支的完整定义绑定进 `selection`。真机环境的目录／模型选择按此范围判断；要求放到桌面的接待不能截断为运送成功。新 v4 流程的四个操控动作必须明确可用，旧能力接口缺失不能将本分支回退成 pick/place。当前真机分支不依赖通用任务的 `native_vla` 额外点位配置。
 
 仅导航、ROS 导航仿真＋操控模拟、SIMPLE／旧协议模拟继续使用根 `steps`，其 `reception.single_can` v2 流程为：
 

@@ -278,7 +278,8 @@ class HybridReceptionAdapter(BodyAdapter):
         if request.get('required_holding'):
             local = self.vla.control_status(task_id=request['body']['task_id'])
             idle = (idle and not local.get('active_command_id')
-                    and (manual_holding_assumed(request) or local.get('holding') == request['required_holding']))
+                    and (request.get('skill') == 'place_cola' or manual_holding_assumed(request)
+                         or local.get('holding') == request['required_holding']))
         if self.navigation is not None:
             # A simulated manipulation receipt cannot clear an unresolved physical lease.
             idle = idle and not self.navigation.authority.recovery_status()['blocked']

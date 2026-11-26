@@ -92,7 +92,7 @@ class RunningFinishTests(unittest.TestCase):
             definition = yaml.safe_load(Path(self.config['reception_real']['skill_file']).read_text())
             definition['real_workflow']['sop']['version'] = '2'
             definition['real_workflow']['steps'] = [s for s in definition['real_workflow']['steps']
-                                                   if s['action'] != 'close_fridge']
+                                                   if s['action'] not in {'close_fridge', 'place_cola'}]
             path = self.root/'historical_reception_v2.yaml'
             path.write_text(yaml.safe_dump(definition, allow_unicode=True))
             self.config['reception_real']['skill_file'] = str(path)

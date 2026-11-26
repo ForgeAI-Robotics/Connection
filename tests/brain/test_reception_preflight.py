@@ -114,7 +114,7 @@ class ReceptionPreflightTests(unittest.TestCase):
     @patch('brain.adapters.preflight.select_backend', return_value='reception_real')
     def test_joint_preflight_authenticates_both_gets_using_private_file(self, _):
         requests = []
-        contract = self.contract
+        contract = self.real_contract()
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_): pass
             def do_GET(self):
@@ -151,7 +151,7 @@ class ReceptionPreflightTests(unittest.TestCase):
     def test_joint_preflight_falls_back_to_brain_token_name_without_changing_config(self, _):
         client = Mock()
         client.status.return_value = {'interface_online': True, 'contract_version': self.contract['contract_version']}
-        client.http.request_json.return_value = ({'agent_navigation_contract': self.contract}, 200, {})
+        client.http.request_json.return_value = ({'agent_navigation_contract': self.real_contract()}, 200, {})
         self.config['reception_real']['body_control'] = {'enabled': True}
         before = copy.deepcopy(self.config)
         report = reception_preflight(self.config, '开始接待', client_factory=Mock(return_value=client))

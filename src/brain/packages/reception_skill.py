@@ -331,14 +331,16 @@ def _compile_real_workflow(definition, base_steps):
         if not isinstance(sop[key], str) or not sop[key].strip():
             raise Rejected('真机 SOP 版本与范围不能为空')
     actions = workflow['steps']
-    close = sop['version'] == '3'
+    close = sop['version'] in {'3', '4'}
+    place = sop['version'] == '4'
     manipulation_end = 4 if close else 3
     expected_prefix = ['navigate', 'open_fridge', 'grasp_cola'] + (['close_fridge'] if close else [])
     if (not isinstance(actions, list) or len(actions) < manipulation_end
             or any(not isinstance(a, dict) for a in actions)
             or [a.get('action') for a in actions[:manipulation_end]] != expected_prefix
-            or any(a.get('action') != 'navigate' for a in actions[manipulation_end:])):
-        raise Rejected('真机接待必须按版本依次导航、开门、抓取、关门（v3），随后按登记路线运送')
+            or (place and actions[-1].get('action') != 'place_cola')
+            or any(a.get('action') != 'navigate' for a in actions[manipulation_end:len(actions)-int(place)])):
+        raise Rejected('真机接待必须按版本依次开门、抓取、关门、运送和放置')
     route = [s.key for s in base_steps if s.kind == 'navigate']
     # v1 was already persisted by the earlier truncated implementation. Only
     # those historical snapshots may end at grasp; v2 retains the full route.
@@ -349,6 +351,7 @@ def _compile_real_workflow(definition, base_steps):
     steps = [deepcopy(s) for s in base_steps if s.kind == 'local']
     ids, prefixes = {s.step_id for s in steps}, set()
     navigation = None
+    last_navigation = None
     for index, action in enumerate(actions):
         kind = action['action']
         required = ('id', 'action', 'command_prefix', 'timeout_sec') + (
@@ -389,26 +392,29 @@ def _compile_real_workflow(definition, base_steps):
                                requires_safe_idle=index == len(actions) - 1)
             if index == 0:
                 navigation = nav_step
+            last_navigation = nav_step
             steps.append(nav_step)
             continue
-        if action['after_navigation'] != navigation.step_id:
-            raise Rejected('开门与抓取必须引用同一个原导航步骤，不重新导航')
+        arrival = last_navigation if kind == 'place_cola' else navigation
+        if action['after_navigation'] != arrival.step_id:
+            raise Rejected('操控步骤必须引用对应作业点的原导航步骤')
         obj = _identifier(action['object_id'])
-        if kind == 'grasp_cola' and obj != definition['parameters']['object_id']:
-            raise Rejected('真机抓取物体与 Skill 参数不一致')
-        target = navigation.navigation['target_id']
+        if kind in {'grasp_cola', 'place_cola'} and obj != definition['parameters']['object_id']:
+            raise Rejected('真机操控物体与 Skill 参数不一致')
+        target = arrival.navigation['target_id']
         validate_native_request(dict(contract_version=CONTRACT_VERSION, task_id='validate', command_id='validate',
             operation=kind, object_id=obj, target_area=target,
             navigation_proof=dict(dream_command_id='validate', target_id=target, state='succeeded')))
         if kind == 'close_fridge' and obj != actions[1]['object_id']:
             raise Rejected('关门必须引用本任务开门的同一冰箱')
-        effect = {'open_fridge': 'door_open', 'grasp_cola': 'object_held', 'close_fridge': 'door_closed'}[kind]
+        effect = {'open_fridge': 'door_open', 'grasp_cola': 'object_held', 'close_fridge': 'door_closed',
+                  'place_cola': 'object_at_target'}[kind]
         steps.append(StepSpec(step_id, kind, prefix=prefix, deadline_sec=timeout, object_id=obj,
-            target_area=target, target_name=navigation.target_name, display_name=title,
-            navigation_step_id=navigation.step_id, evidence=effect, handoff_before='to_vla',
+            target_area=target, target_name=arrival.target_name, display_name=title,
+            navigation_step_id=arrival.step_id, evidence=effect, handoff_before='to_vla',
             requires_object_evidence=True, requires_safe_idle=True,
-            required_holding=definition['parameters']['object_id'] if kind == 'close_fridge' else '',
-            writes='in_gripper' if kind == 'grasp_cola' else ''))
+            required_holding=definition['parameters']['object_id'] if kind in {'close_fridge', 'place_cola'} else '',
+            writes='in_gripper' if kind == 'grasp_cola' else target if kind == 'place_cola' else ''))
         verify_id = _identifier(action.get('verification_id', 'VERIFY_' + step_id))
         if verify_id in ids:
             raise Rejected('真机核验步骤身份重复')

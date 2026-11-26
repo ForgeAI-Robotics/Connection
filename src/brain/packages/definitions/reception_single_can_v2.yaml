@@ -110,9 +110,9 @@ steps:
 real_workflow:
   sop:
     id: reception.fridge_pick
-    version: "3"
-    description: "真机接待：导航到冰箱前，开门、抓取可乐并核验，精调站位后关冰箱并核验，再经中转点 1、2、3 运送到 1 号桌。"
-    constraints: "单罐 cola_can_1；保留全部登记导航路线，关门精调由操控端执行；全程保持持物，到桌后不放置。各次操控均需独立效果确认。"
+    version: "4"
+    description: "真机接待：导航到冰箱前，开门、抓取可乐并核验，精调站位后关冰箱并核验，再经中转点 1、2、3 到 1 号桌放可乐。"
+    constraints: "单罐 cola_can_1；关门精调由操控端执行，确认到达 1 号桌后回放放可乐录制轨迹。各次操控均需独立效果确认。"
   steps:
     - id: NAVIGATING_TO_FRIDGE
       action: navigate
@@ -169,3 +169,12 @@ real_workflow:
       point: table1
       command_prefix: nav-table1
       timeout_sec: 900
+    - id: VLA_PLACE_COLA
+      action: place_cola
+      object_id: cola_can_1
+      after_navigation: NAVIGATING_TO_TABLE1
+      command_prefix: vla-place-cola
+      timeout_sec: 600
+      display_name: 放可乐
+      verification_id: VERIFYING_COLA_PLACED
+      verification_display_name: 确认可乐已放稳且双手撤离

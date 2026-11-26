@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from brain.adapters.door_verification import (
     DoorObserver, SCHEMA, VISUAL_CONTRACT, GRASP_SCHEMA, GRASP_CONTRACT,
@@ -63,14 +64,45 @@ class CloseReceptionTests(unittest.TestCase):
         self.assertEqual(self.vla.posts[-1]['operation'], 'close_fridge')
         self.assertTrue(svc.status()['vla_confirmation']['auto_verification'])
         old_context, result = self.complete(svc)
-        self.assertEqual(svc.runtime.state, 'succeeded', svc.status())
+        self.assertEqual(svc.runtime.state, 'waiting_human', svc.status())
+        self.assertEqual(svc.runtime.record['phase'], 'VLA_PLACE_COLA')
         self.assertEqual(svc.runtime.record['holding'], 'cola_can_1')
         self.assertEqual(len(self.nav.posts), 5)
         self.assertEqual(self.vla.finish_posts, 3)
-        self.assertEqual([p['source'] for p in self.gate.puts], ['vla', 'navigation'])
-        self.assertEqual(len({p['command_id'] for p in self.vla.posts}), 3)
+        self.assertEqual(self.vla.posts[-1]['target_area'], 'table_1')
+        self.assertEqual([p['source'] for p in self.gate.puts], ['vla', 'navigation', 'vla'])
+        self.assertEqual(len({p['command_id'] for p in self.vla.posts}), 4)
         self.assertFalse(svc.runtime.apply_door_observation(old_context, result, authorization='Bearer test-only'))
         self.assertEqual(self.vla.finish_posts, 3)
+        self.assertTrue(finish_fixture.RunningFinishTests.finish(self, svc, 'place_cola')['accepted'])
+        self.assertEqual(svc.runtime.state, 'succeeded')
+        self.assertIsNone(svc.runtime.record['holding'])
+
+    def test_failed_table_arrival_does_not_send_placement(self):
+        svc = self.at_close()
+        submit = self.nav.submit_navigation
+
+        def fail_at_table(body):
+            accepted = submit(body)
+            if body['target_id'] == 'table_1':
+                self.nav.commands[body['command_id']].update(
+                    state='failed', result=dict(success=False, reached=False, navigation_stopped=True))
+            return accepted
+
+        with patch.object(self.nav, 'submit_navigation', side_effect=fail_at_table):
+            self.complete(svc)
+        self.assertEqual(svc.runtime.record['phase'], 'NAVIGATING_TO_TABLE1')
+        self.assertEqual(svc.runtime.state, 'recovery_required')
+        self.assertEqual(self.vla.posts[-1]['operation'], 'close_fridge')
+
+    def test_simulated_navigation_cannot_dispatch_real_placement(self):
+        svc = finish_fixture.RunningFinishTests.service(self, simulated=True, with_close=True)
+        self.assertEqual(svc.runtime.state, 'waiting_human')
+        steps = svc.runtime.phases
+        self.assertIn('close_fridge', [step.kind for step in steps])
+        self.assertNotIn('place_cola', [step.kind for step in steps])
+        self.assertEqual(steps[-1].kind, 'navigate')
+        self.assertTrue(steps[-1].requires_safe_idle)
 
     def test_failed_close_cleanup_does_not_dispatch_delivery_or_erase_holding(self):
         svc = self.at_close(); self.vla.completion_state = 'failed'
@@ -102,7 +134,8 @@ class CloseReceptionTests(unittest.TestCase):
     def test_historical_v2_snapshot_keeps_original_workflow(self):
         definition = load_skill(path=BASELINE_PATH.with_name('reception_single_can_v2.yaml')).definition
         definition['real_workflow']['sop']['version'] = '2'
-        definition['real_workflow']['steps'] = [s for s in definition['real_workflow']['steps'] if s['action'] != 'close_fridge']
+        definition['real_workflow']['steps'] = [s for s in definition['real_workflow']['steps']
+                                               if s['action'] not in {'close_fridge', 'place_cola'}]
         old = compile_skill(definition).snapshot()
         self.assertNotIn('close_fridge', [s.kind for s in from_snapshot(old).real_steps])
 

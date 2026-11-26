@@ -146,7 +146,8 @@ class BodyAdapter:
             vla_idle = (vla_idle and vla.get('recovery_required') is False
                         and vla.get('policy_state_uncertain') is False
                         and vla.get('navigation_handoff_ready') is True
-                        and (not request.get('required_holding') or manual_holding_assumed(request)
+                        and (request.get('skill') == 'place_cola' or not request.get('required_holding')
+                             or manual_holding_assumed(request)
                              or vla.get('holding') == request['required_holding']))
         answer["transport_ready"] = nav_idle and vla_idle
         answer["reason"] = "transport_not_ready"
@@ -382,6 +383,9 @@ def _effect_supported(skill, result, body, *, simulated=False) -> bool:
         return result.get("success") is True
     object_id = body.get("object_id")
     evidence = result.get("evidence") if isinstance(result.get("evidence"), dict) else {}
+    placed = (result.get('object_grasped') is False and result.get('object_at_target') is True
+              and result.get('released') is True
+              and 'holding' in result and result['holding'] is None)
     if skill in NATIVE_OPERATIONS:
         if simulated:
             if result.get('success') is not True:
@@ -391,6 +395,8 @@ def _effect_supported(skill, result, body, *, simulated=False) -> bool:
                         and result.get('door_stable_open') is True and result.get('hands_clear_of_door') is True)
             if skill == 'close_fridge':
                 return result.get('door_closed') is True and result.get('door_open') is False
+            if skill == 'place_cola':
+                return placed
             return (result.get('object_grasped') is True and result.get('holding') == object_id
                     and result.get('clear_of_fridge') is True)
         try:
@@ -405,6 +411,8 @@ def _effect_supported(skill, result, body, *, simulated=False) -> bool:
             return result.get('door_open') is True and result.get('door_closed') is False
         if skill in {'close_fridge', 'close_fridge_test'}:
             return result.get('door_closed') is True and result.get('door_open') is False
+        if skill == 'place_cola':
+            return placed
         return result.get('object_grasped') is True and result.get('holding') == object_id
     if skill == "pick":
         return (
@@ -432,7 +440,7 @@ def _contradicts(skill, result) -> bool:
         return True
     if skill == "pick" and result.get("object_grasped") is False:
         return True
-    if skill == "place" and (
+    if skill in {"place", "place_cola"} and (
         result.get("released") is False or result.get("object_at_target") is False
     ):
         return True

@@ -121,6 +121,7 @@ _RECEPTION_VERIFICATION_LABELS = {
     'open_fridge': '确认冰箱已打开且双手离开门',
     'grasp_cola': '确认已抓取可乐且双手离开门',
     'close_fridge': '确认冰箱已关闭且双手离开门',
+    'place_cola': '确认可乐已放稳且双手撤离',
 }
 
 
@@ -186,7 +187,7 @@ def status_from_record(record, *, live_door_receipt=None) -> dict:
             and item.get('conditions_satisfied') is True for item in record.get('manual_skips') or [])
         simulated = ((record or {}).get("execution_backend") in {"reception_real_sim_manipulation",
                                                                 "reception_ros_sim_manipulation"}
-                     and spec.get("kind") in {"pick", "place", "open_fridge", "grasp_cola", "close_fridge", "close_fridge_test", "verify"})
+                     and spec.get("kind") in {"pick", "place", "verify", *NATIVE_OPERATIONS})
         simulated = simulated or ((record or {}).get('execution_backend') == 'reception_sim_navigation_real'
                                    and spec.get('kind') == 'navigate')
         done = verdict == "PASS" or marker in {"done", "skipped", "manual_skipped"}
@@ -2178,6 +2179,8 @@ class TaskRuntime:
             raise Rejected("新派发已关闭")
         if step.required_holding and self.record.get('holding') != step.required_holding:
             raise Rejected('后续运送需要已核验或本任务人工确认的持物记录')
+        if step.kind == 'place_cola' and (self._latest(step.navigation_step_id) or {}).get('verdict') != 'PASS':
+            raise Rejected('放可乐需要本任务已确认到达 1 号桌')
         if step.kind == 'grasp_cola' and not any(
                 previous.kind == 'open_fridge' and previous.target_area == step.target_area
                 and ((self._latest(previous.step_id) or {}).get('verdict') == 'PASS'

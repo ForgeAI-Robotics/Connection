@@ -23,8 +23,8 @@ def now():
 
 def capabilities():
     return dict(contract_version=CONTRACT_VERSION, real_action_enabled=True, operations={
-        key: {'configured': key in {'open_fridge', 'grasp_cola', 'close_fridge'}}
-        for key in ('open_fridge', 'grasp_cola', 'close_fridge', 'pick', 'place')})
+        key: {'configured': key in {'open_fridge', 'grasp_cola', 'close_fridge', 'place_cola'}}
+        for key in ('open_fridge', 'grasp_cola', 'close_fridge', 'place_cola', 'pick', 'place')})
 
 
 def settings():
@@ -47,6 +47,8 @@ def evidence(operation='open_fridge'):
         result.update(door_open=True, door_stable_open=True, hands_clear_of_door=True)
     elif operation == 'close_fridge':
         result.update(door_closed=True, door_open=False, arms_returned=True, hands_clear_of_door=True)
+    elif operation == 'place_cola':
+        result.update(object_at_target=True, released=True, hands_clear_of_object=True)
     else:
         result.update(object_grasped=True, holding='cola_can_1', clear_of_fridge=True)
     return result
@@ -122,6 +124,9 @@ class FakeVla:
             result.update(door_open=True, door_closed=False)
         elif task['operation'] == 'close_fridge':
             result.update(door_closed=True, door_open=False, holding=self.holding)
+        elif task['operation'] == 'place_cola':
+            result.update(object_grasped=False, object_at_target=True, released=True, holding=None)
+            self.holding = None
         else:
             result.update(object_grasped=True, holding=task['object_id'])
             self.holding = task['object_id']

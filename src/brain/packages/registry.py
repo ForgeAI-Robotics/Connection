@@ -124,6 +124,6 @@ class PackagePolicy:
     def effects(self, step, *, final):
         if not final and step.writes == "in_gripper":
             return {"holding": self.object_id(step), "object_location": "in_gripper"}
-        if final and step.kind == "place" and step.writes:
+        if final and step.kind in {"place", "place_cola"} and step.writes:
             return {"object_location": step.writes, "holding": None}
         return {}

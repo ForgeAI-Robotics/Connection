@@ -269,6 +269,8 @@
                 {door_open:true, door_stable_open:true, hands_clear_of_door:true});
             else if (['close_fridge','close_fridge_test'].includes(vla.operation)) Object.assign(evidence,
                 {door_closed:true, door_open:false, arms_returned:true, hands_clear_of_door:true});
+            else if (vla.operation === 'place_cola') Object.assign(evidence,
+                {object_at_target:true, released:true, hands_clear_of_object:true});
             else Object.assign(evidence, {object_grasped:true, holding:vla.object_id, clear_of_fridge:true});
             const body = {task_id:current.task_id, command_id:vla.command_id, evidence, auto_advance:true};
             vlaFinishIntents.set(key, body);
@@ -853,7 +855,8 @@
                 && ['running', 'waiting_result_confirmation'].includes(vla.state);
         }
         function renderRecoveryAdvice(data) {
-            if (awaitingVlaEffect(data)) return '';
+            if (awaitingVlaEffect(data)) return data.vla_confirmation.operation === 'place_cola'
+                ? '<button class="btn btn-sm" onclick="confirmVlaCompletion()">确认可乐已放稳且双手撤离</button>' : '';
             if (data.terminal || ['running', 'verifying', 'succeeded', 'failed', 'cancelled'].includes(data.state)) return '';
             const advice = currentRecoveryAdvice(data);
             const failure = data.failure_detail || (data.state === 'recovery_required' && data.blocked_reason

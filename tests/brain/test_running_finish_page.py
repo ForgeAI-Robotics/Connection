@@ -37,7 +37,7 @@ const fs = require('fs');
 const handler = fs.readFileSync(0, 'utf8');
 (async () => {
  for (const lost of [false, true]) {
-  for (const operation of ['open_fridge','grasp_cola']) {
+  for (const operation of ['open_fridge','grasp_cola','place_cola']) {
    const sent=[]; let queries=0;
    const elements={'task-command-feedback':{textContent:''}};
    const ctx={crypto:require('crypto').webcrypto, Uint8Array, Map, Date,
@@ -57,7 +57,10 @@ const handler = fs.readFileSync(0, 'utf8');
    assert.ok(Number.isFinite(Date.parse(body.evidence.observed_at)));
    assert.equal(sent[0][1].headers.Authorization,undefined);
    assert.ok(!sent[0][1].body.includes('test-only'));
-   assert.equal(operation==='grasp_cola'?body.evidence.clear_of_fridge:body.evidence.hands_clear_of_door,true);
+   const expected = {open_fridge:'hands_clear_of_door', grasp_cola:'clear_of_fridge',
+                     place_cola:'hands_clear_of_object'};
+   assert.equal(body.evidence[expected[operation]],true);
+   if (operation==='place_cola') assert(body.evidence.object_at_target && body.evidence.released);
    ctx.displayedTask.pause_requested=true;await ctx.confirmVlaCompletion();assert.equal(sent.length,1);
   }
  }
@@ -101,7 +104,14 @@ assert.equal(ctx.awaitingVlaEffect({...data,vla_confirmation:{...data.vla_confir
 '''
         result=subprocess.run(['node','-e',code],input=handler,text=True,capture_output=True)
         self.assertEqual(result.returncode,0,result.stderr)
-        self.assertIn("if (awaitingVlaEffect(data)) return '';",page)
+        from tests.brain.test_advice_presentation import AdvicePresentationTests
+        AdvicePresentationTests().run_browser("""
+data.state='waiting_human'; data.blocked_reason='vla_effect_confirmation'; data.failure_detail=null;
+data.vla_confirmation={operation:'place_cola', state:'running', execution_mode:'direct'};
+assert(renderRecoveryAdvice(data).includes('确认可乐已放稳且双手撤离'));
+data.vla_confirmation.state='preparing';
+assert(!renderRecoveryAdvice(data).includes('确认可乐已放稳且双手撤离'));
+""")
 
     def test_vla_errors_use_normal_failure_card_without_dedicated_confirmation_area(self):
         from tests.brain.test_advice_presentation import AdvicePresentationTests

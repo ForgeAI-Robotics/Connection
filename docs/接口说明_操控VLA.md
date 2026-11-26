@@ -171,13 +171,14 @@ NX 的 `sonic_managed_o6/last_feedback_fault.json`、`feedback_faults/<fault_id>
 
 ## 新动作接入（2026-10-22）
 
-Connection 已接入 `GET /v1/vla/capabilities`、原提交／查询／取消路径，以及原命令的 `/pause`、`/finish`。本次按同级 `sonic_wbc/g1_brain_vla_bridge` 的代码与《大脑调用接口》《导航交接接口》核对。新能力用于 `body_real` 通用身体任务，以及用户明确指定的真机接待分支；真机“开始接待”先导航、开门、原地抓可乐并核验，随后精调站位、关门并核验，再沿原中转路线运送到1号桌；仍不放置，具体配置见[大脑接待流程](接口说明_大脑%20Brain.md#81-流程与请求身份)。
+Connection 已接入 `GET /v1/vla/capabilities`、原提交／查询／取消路径，以及原命令的 `/pause`、`/finish`。本次按同级 `sonic_wbc/g1_brain_vla_bridge` 的代码与《大脑调用接口》《导航交接接口》核对。新能力用于 `body_real` 通用身体任务，以及用户明确指定的真机接待分支；真机“开始接待”先导航、开门、原地抓可乐并核验，随后精调站位、关门并核验，再沿原中转路线运送到 1 号桌放可乐，具体配置见[大脑接待流程](接口说明_大脑%20Brain.md#81-流程与请求身份)。
 
 | 能力 | 接入规则 |
 | --- | --- |
 | `open_fridge` | 登记作业路线与冰箱 ID 后可规划；完成要求门打开且稳定、双手脱离接触区 |
 | `grasp_cola` | 本任务同一目标的开门步骤必须核验 PASS；抓取要求目标在手中且已离开冰箱接触区 |
 | `close_fridge` | 接待v3在抓取核验后调用direct-v1生成轨迹执行器；独立中心、原Harness阈值及头图／双臂回位核验，见[当前关门接口](#close-fridge-generated) |
+| `place_cola` | 真机接待 v4 在大脑确认到达 1 号桌后调用 direct-v1 录制回放，见[放可乐](#place-cola-replay) |
 | 旧 `pick/place` | 当前native配置不支持；整份计划在首个导航派发前检查，不以改名替代 |
 | 原后端 | 能力接口明确 404 时保留旧抓放兼容；网络错误、非法能力回包不当作旧后端 |
 
@@ -355,7 +356,7 @@ G2 接待版配套的 VLA worker 在首次准备阶段收到 `HOLD/REMOTE_STOP_S
 <a id="close-fridge-generated"></a>
 ### 抓取后精调站位与源录制回放关冰箱（2026-11-13）
 
-当前真机接待SOP v3在抓取及原O6＋VLM核验之后，用close_fridge完成关门站位精调、源端录制回放，再沿原O6＋VLM／finish核验推进运送。六字段请求和原command_id不变；失败、取消或UNKNOWN不自动重做或运送。旧v1/v2任务保存原快照；独立通用Planner和历史unified分支未接入此回放。
+真机接待从 SOP v3 起在抓取及原O6＋VLM核验之后，用close_fridge完成关门站位精调、源端录制回放，再沿原O6＋VLM／finish核验推进运送。六字段请求和原command_id不变；失败、取消或UNKNOWN不自动重做或运送。旧v1/v2任务保存原快照；独立通用Planner和历史unified分支未接入此回放。
 
 本机 VLA 的 `config/g1_tasks/fridge_harness.json` 使用 `close_fridge.alignment_center_pose` 定义关门中心。2026-11-26 将 G1_2 关门中心沿原朝向后移 5 cm，当前 `map` 位姿为 `[-3.546065305790984, 3.920217873597268, -3.0357304847949367]`（米、米、弧度）。常规关门和单独测试关冰箱都在命令准备时读取该配置。`close_fridge.position_radius_m` 为 0.08，关门前的平移纠偏、释放和交接共用半径 8 cm 的圆形位置判据，朝向误差需 ≤10°，到位仍需两份新定位。开门继续使用半径 5 cm。回放由 `close_fridge.replay.dataset` 和 `episode` 选择 `data/g1_2_close_fridge_o6_dual_threecam_v1` 的 episode 0。[共用精调](#开门前harness四向位置纠偏2026-11-12vla统一保护)
 
@@ -366,6 +367,13 @@ RecordedCloseWorker复用原fridge启动器、相机／reset准备、任务生�
 自动证据合同仍为fq/vla-close-fridge-head-arm-evidence/v1：ego_view给原VLM宽松判断门基本关闭，看不清保持UNKNOWN；复用原ArmReturnGate离开／双臂回位／0.8秒保持。帧收据、command／epoch、置信度、时效与原停止收尾不变。人工finish显式确认door_closed、arms_returned、hands_clear_of_door；成功后沿原持物登记运送，不新增抓取事实。
 
 正式close_fridge继续要求本任务抓取及持物登记。旧生成关门执行器和本机关门生成入口已移除，原生成资产只保留为失败诊断证据。源端独立回放在迁移前已存在；此前“源端仅有生成框架”的来源说明不完整，已在[来源与替换验证](多端联调_操控与抓取.md#close-fridge-recorded-source-20261113)纠正。源码及离线通过不代表运行实例已加载或关门转身根因已实机消除；本次未重启服务、未触发机器人动作。
+
+<a id="place-cola-replay"></a>
+### 到达 1 号桌后回放放可乐
+
+`place_cola` 沿用 direct-v1 六字段，目标为 `table_1`，物体为 `cola_can_1`。大脑持有本任务的 1 号桌到达与停止核验，VLA 核对同任务的抓取记录和持物。站位使用导航停下的位置。
+
+G1_2 使用 `config/g1_tasks/fridge_harness.json` 的 `place_cola.replay`，选取源数据集 `data/g1_2_place_cola_o6_dual_threecam_v1` 的 episode 0。沿用回放器原 3 秒过渡，随后按源时间戳以 50 Hz 发布 586 帧录制中的身体 Token 与双 O6 目标。录制跨度 19.5 秒。任务沿原发布、取消和退出核验链。回放结束后原 `finish` 接受现场确认可乐已放稳、手已松开且双手撤离。收尾 PASS 后清除持物记录。
 
 <a id="close-fridge-test"></a>
 ### 单独测试关冰箱（2026-11-12）

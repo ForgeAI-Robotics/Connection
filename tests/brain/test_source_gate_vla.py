@@ -191,7 +191,10 @@ class DirectVlaTests(unittest.TestCase):
             rt=service.runtime
             if from_fridge:
                 self.assertEqual(self.nav.posts, [])
-            for operation in ('open_fridge','grasp_cola','close_fridge'):
+            operations = ('open_fridge','grasp_cola','close_fridge')
+            if not simulated_nav:
+                operations += ('place_cola',)
+            for operation in operations:
                 self.assertEqual(rt.state,'waiting_human',rt.public_status())
                 cid=rt.record['open_command_id']
                 service.vla_effect('test-task',cid,'pause')
@@ -209,18 +212,19 @@ class DirectVlaTests(unittest.TestCase):
     def test_full_real_workflow_nav_open_grasp_nav_and_no_repeated_vla_switch(self):
         self.run_flow()
         self.assertTrue(all('start_position' not in body for body in self.vla.posts))
-        self.assertEqual(len(self.nav.posts),5);self.assertEqual(len(self.vla.posts),3)
-        self.assertEqual([x['source'] for x in self.gate.puts],['vla','navigation'])
+        self.assertEqual(len(self.nav.posts),5);self.assertEqual(len(self.vla.posts),4)
+        self.assertEqual([x['source'] for x in self.gate.puts],['vla','navigation','vla'])
 
     def test_fridge_start_opens_first_and_keeps_delivery_route(self):
         rt = self.run_flow(from_fridge=True).runtime
         self.assertEqual(rt.record['execution_backend'], 'reception_real')
         self.assertEqual(rt.record['selection']['workflow_variant'], 'real_from_fridge')
         self.assertNotIn('NAVIGATING_TO_FRIDGE', rt.record['phase_order'])
-        self.assertEqual([body.get('start_position') for body in self.vla.posts], ['operator_placed', None, None])
+        self.assertEqual([body.get('start_position') for body in self.vla.posts], ['operator_placed', None, None, None])
         self.assertEqual([row['door_operation'] for row in rt.public_status()['subtask_list']
                           if row.get('start_position') == 'operator_placed'], ['open_fridge'])
-        self.assertEqual([body['operation'] for body in self.vla.posts], ['open_fridge', 'grasp_cola', 'close_fridge'])
+        self.assertEqual([body['operation'] for body in self.vla.posts],
+                         ['open_fridge', 'grasp_cola', 'close_fridge', 'place_cola'])
         self.assertEqual([body['leg_index'] for body in self.nav.posts], [2, 3, 4, 5])
 
     def test_fridge_start_requires_site_confirmation(self):

@@ -415,7 +415,7 @@ class SourceGateTests(unittest.TestCase):
             service.publish('开始接待（导航真机＋操控模拟）', 'test-task', options={'reflect': False})
         self.assertEqual(service.runtime.state, 'succeeded', service.runtime.public_status())
         self.assertEqual([goal['leg_index'] for goal in self.nav.posts], [1, 2, 3, 4, 5])
-        self.assertEqual(len(port.vla._commands), 3)
+        self.assertEqual(len(port.vla._commands), 4)
         self.assertEqual(self.gate.puts, [])
 
     def test_mixed_workflow_dispatches_navigation_after_manual_manipulation_skips(self):
@@ -445,7 +445,7 @@ class SourceGateTests(unittest.TestCase):
         self.assertEqual(relay1['operator_assumption']['step_id'], 'VLA_CLOSE_FRIDGE')
         self.assertEqual(relay1['operator_assumption']['holding'], 'cola_can_1')
         self.assertNotIn('operator_assumption', self.nav.posts[1])
-        self.assertEqual(port.vla._commands, {})
+        self.assertEqual([r['operation'] for r in port.vla._commands.values()], ['place_cola'])
 
     def test_application_selects_new_manager_without_legacy_driver(self):
         self.control.close()

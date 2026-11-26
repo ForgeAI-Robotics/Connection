@@ -1,4 +1,6 @@
 """Business plan selection around the common planner."""
+from dataclasses import replace
+
 from contracts.tasks import Rejected
 from contracts.planning import Plan
 
@@ -55,7 +57,10 @@ class PlanningService:
                         or (sop.get('id'), sop.get('version')) !=
                            (skill.real_sop['id']+'.sim_navigation', skill.real_sop['version'])):
                     raise Rejected('模拟导航分支与任务快照或执行后端不一致')
-                return Plan(skill.phases(real=True), '导航仅本地模拟；开门、抓取及效果核验真实执行，不代表实际运送完成。')
+                steps = skill.phases(real=True)
+                if steps[-2].kind == 'place_cola':
+                    steps = (*steps[:-3], replace(steps[-3], requires_safe_idle=True))
+                return Plan(steps, '导航仅本地模拟；操控在冰箱作业点真实执行。')
             if selected.get('workflow_variant') == 'real_sim_manipulation':
                 if (runtime.record['execution_backend'] != 'reception_real_sim_manipulation' or not skill.real_sop
                         or (sop.get('id'), sop.get('version')) !=
@@ -88,7 +93,6 @@ class PlanningService:
                 raise Rejected("所选接待 SOP 与流程快照版本不一致")
             return Plan(skill.phases(), "从已校验的接待 Skill 定义展开步骤，交给统一 Runtime 管理。")
         if package == "look":
-            from dataclasses import replace
             import math
             from brain.packages.look import PHASES
             timeout = float((self.config.get("brain") or {}).get("observation_timeout_sec", 30))
@@ -139,10 +143,8 @@ class PlanningService:
         steps.extend(StepSpec(f"CHECK_SKILL_{i}", "desk_check", key=name, evidence="desk_tidy")
                      for i, name in enumerate(check_skills, 1))
         if kind == "slaver":
-            from dataclasses import replace
             steps = [replace(step, deadline_sec=float((self.config.get("brain") or {}).get("subtask_wait_timeout_sec", 120))) for step in steps]
         if runtime.record["execution_backend"] in {"slaver:real", "slaver:dream"}:
-            from dataclasses import replace
             steps = [replace(step, requires_gate=True) for step in steps]
         if not steps:
             raise Rejected("没有可执行步骤或可核验的完成条件")

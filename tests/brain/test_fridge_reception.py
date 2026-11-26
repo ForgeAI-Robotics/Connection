@@ -21,7 +21,8 @@ class FridgeDefinitionTests(unittest.TestCase):
     def test_one_reviewed_point_and_same_original_navigation_proof(self):
         steps = self.skill.phases(real=True)
         actions = [s for s in steps if s.kind not in {'local', 'verify'}]
-        self.assertEqual([s.kind for s in actions], ['navigate', 'open_fridge', 'grasp_cola', 'close_fridge'] + ['navigate'] * 4)
+        self.assertEqual([s.kind for s in actions],
+                         ['navigate', 'open_fridge', 'grasp_cola', 'close_fridge'] + ['navigate'] * 4 + ['place_cola'])
         self.assertEqual([s.key for s in actions if s.kind == 'navigate'],
                          ['table2','relay1','relay2','relay3','table1'])
         self.assertEqual(actions[0].navigation, self.skill.navigation_points['table2'])
@@ -36,6 +37,8 @@ class FridgeDefinitionTests(unittest.TestCase):
         self.assertEqual(actions[2].writes, 'in_gripper')
         self.assertTrue(all(s.required_holding == 'cola_can_1' for s in actions[3:]))
         self.assertTrue(actions[-1].requires_safe_idle)
+        self.assertEqual(actions[-1].navigation_step_id, actions[-2].step_id)
+        self.assertEqual(actions[-1].target_area, 'table_1')
 
     def test_real_door_uses_forward_path_without_changing_registered_positions(self):
         points = self.skill.navigation_points
@@ -146,11 +149,19 @@ class FridgeReceptionTests(unittest.TestCase):
         self.assertEqual(len(self.nav.commands), 1)
         self.finish_current()
         self.service.control('continue', task_id='fridge-reception')
-        self.assertEqual(runtime.state, 'succeeded', runtime.public_status())
+        self.assertEqual(runtime.record['phase'], 'VLA_PLACE_COLA')
         self.assertEqual(runtime.record['holding'], 'cola_can_1')
+        placement = self.vla.posts[-1]
+        self.assertEqual(placement['operation'], 'place_cola')
+        self.assertEqual(placement['navigation_proof']['dream_command_id'], next(reversed(self.nav.commands)))
+        self.finish_current()
+        self.service.control('continue', task_id='fridge-reception')
+        self.assertEqual(runtime.state, 'succeeded', runtime.public_status())
+        self.assertIsNone(runtime.record['holding'])
+        self.assertEqual(runtime.record['object_location'], 'table_1')
         self.assertEqual(len(self.nav.commands), 5)
         self.assertEqual([r['leg_index'] for r in self.nav.commands.values()], [1,2,3,4,5])
-        self.assertEqual(len(self.vla.posts), 3)
+        self.assertEqual(len(self.vla.posts), 4)
 
     def test_skipped_grasp_assumes_holding_and_starts_delivery(self):
         self.publish(); self.finish_current()
@@ -162,9 +173,13 @@ class FridgeReceptionTests(unittest.TestCase):
         self.assertEqual(runtime.record['phase'], 'VLA_CLOSE_FRIDGE')
         self.finish_current()
         self.service.control('continue', task_id='fridge-reception')
+        self.assertEqual(runtime.record['phase'], 'VLA_PLACE_COLA')
+        self.assertEqual(runtime.record['holding'], 'cola_can_1')
+        self.finish_current()
+        self.service.control('continue', task_id='fridge-reception')
         self.assertEqual(runtime.state, 'failed')  # Flow finished with a human skip.
         self.assertEqual(len(self.nav.commands), 5)
-        self.assertEqual(runtime.record['holding'], 'cola_can_1')
+        self.assertIsNone(runtime.record['holding'])
         self.assertTrue(runtime.record['manual_skips'][-1]['conditions_satisfied'])
         self.assertNotEqual(runtime.record['steps']['VLA_GRASP_COLA']['attempts'][-1].get('verdict'), 'PASS')
 
