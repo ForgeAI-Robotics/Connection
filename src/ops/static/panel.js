@@ -142,7 +142,7 @@ function vlaModelSummary(runtime, operation = "open_fridge") {
 function vlaComponentLines(item) {
   const runtime = item.health?.runtime;
   if (!runtime) return ["组件状态尚未核验"];
-  const states = {running: "运行中", stopped: "已停止", unknown: "未知", initializing: "初始化中", recovering: "恢复中", blocked: "恢复受阻"};
+  const states = {running: "运行中", stopped: "已停止", unknown: "未知", present: "进程在，端口未开", initializing: "初始化中", recovering: "恢复中", blocked: "恢复受阻"};
   const http = runtime.http || {};
   const camera = runtime.camera || {};
   const o6 = runtime.o6 || {};
@@ -223,6 +223,7 @@ function vlaSummaryLines(item) {
   if (!runtime) return ["状态待核验"];
   const describe = (part = {}) => {
     if (part.state === "stopped") return "已停止";
+    if (part.state === "present") return "进程在，端口未开";
     const recovering = {initializing: "初始化中", recovering: "恢复中", blocked: "恢复受阻"};
     if (recovering[part.state]) return recovering[part.state];
     if (part.state !== "running") return "未知";
@@ -231,7 +232,7 @@ function vlaSummaryLines(item) {
   const http = runtime.http || {};
   const camera = runtime.camera || {};
   let frames = describe(camera);
-  if (camera.state !== "stopped" && Object.keys(camera.streams || {}).length) {
+  if (camera.state !== "present" && camera.state !== "stopped" && Object.keys(camera.streams || {}).length) {
     frames = camera.frames_verified ? "当前三路有新帧" :
       [["ego_view", "头"], ["left_wrist", "左腕"], ["right_wrist", "右腕"]].map(([key, label]) => {
         const ready = camera.streams[key]?.ready;

@@ -232,10 +232,13 @@ def _validate_status(value):
     for name in ('http', 'camera', 'o6'):
         part = value.get(name)
         states = {'running', 'stopped', 'unknown'}
+        if name == 'camera':
+            states.add('present')
         if name == 'o6':
             states |= {'initializing', 'recovering', 'blocked'}
         if (not isinstance(part, dict) or part.get('state') not in states
                 or part.get('ready') is not None and type(part.get('ready')) is not bool
+                or part.get('state') == 'present' and part.get('ready') is True
                 or part.get('state') in {'initializing', 'recovering', 'blocked'} and part.get('ready') is not False):
             raise ValueError('VLA 组件状态合同无效')
     recovery = value['o6'].get('recovery')

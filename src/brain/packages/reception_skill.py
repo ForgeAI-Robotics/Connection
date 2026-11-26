@@ -353,8 +353,8 @@ def _compile_real_workflow(definition, base_steps):
         kind = action['action']
         required = ('id', 'action', 'command_prefix', 'timeout_sec') + (
             ('point',) if kind == 'navigate' else ('object_id', 'after_navigation'))
-        _keys(action, required, ('display_name',) if kind == 'navigate' else
-              ('display_name', 'verification_id', 'verification_display_name'))
+        _keys(action, required, ('display_name', 'motion_mode', 'goal_yaw_rad')
+              if kind == 'navigate' else ('display_name', 'verification_id', 'verification_display_name'))
         step_id, prefix = _identifier(action['id']), _identifier(action['command_prefix'])
         if step_id in ids or prefix in prefixes:
             raise Rejected('真机流程步骤身份或命令前缀重复')
@@ -370,8 +370,20 @@ def _compile_real_workflow(definition, base_steps):
             template = next((s for s in base_steps if s.kind == 'navigate' and s.key == key), None)
             if template is None:
                 raise Rejected('真机流程必须引用已登记导航点')
+            point = deepcopy(template.navigation)
+            point['motion_mode'] = action.get('motion_mode', point['motion_mode'])
+            point['goal_xyt'][2] = action.get('goal_yaw_rad', point['goal_xyt'][2])
+            _validate_route_point(point)
+            if point['motion_mode'] == 'lateral_path_aligned':
+                prior = next((s.navigation for s in reversed(steps) if s.kind == 'navigate'), {})
+                if prior.get('target_id') != 'door_1' or prior.get('route_phase') != 'door_approach':
+                    raise Rejected('横移出门前必须先导航到 door_approach')
+            default_title = template.display_name
+            if template.target_name and point['motion_mode'] != template.navigation['motion_mode']:
+                verb = '横移到' if point['motion_mode'] == 'lateral_path_aligned' else '导航到'
+                default_title = verb + template.target_name
             nav_step = replace(template, step_id=step_id, prefix=prefix, deadline_sec=timeout,
-                               display_name=title or template.display_name, requires_gate=index == 0,
+                               navigation=point, display_name=title or default_title, requires_gate=index == 0,
                                handoff_before='to_nav' if index == manipulation_end else '', requires_vla_clearance=True,
                                required_holding=definition['parameters']['object_id'] if index > 2 else '',
                                requires_safe_idle=index == len(actions) - 1)

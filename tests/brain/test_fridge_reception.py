@@ -37,6 +37,28 @@ class FridgeDefinitionTests(unittest.TestCase):
         self.assertTrue(all(s.required_holding == 'cola_can_1' for s in actions[3:]))
         self.assertTrue(actions[-1].requires_safe_idle)
 
+    def test_real_door_uses_forward_path_without_changing_registered_positions(self):
+        points = self.skill.navigation_points
+        real = {s.key: s for s in self.skill.phases(real=True) if s.kind == 'navigate'}
+        left, right = (PackagePolicy().request(real[key], 'task', 'command', lambda _: '')['body']
+                       for key in ('relay2', 'relay3'))
+        self.assertEqual(left['goal_xyt'], [*points['relay2']['goal_xyt'][:2], -1.387])
+        self.assertEqual(right['goal_xyt'], points['relay3']['goal_xyt'])
+        self.assertEqual(right['motion_mode'], 'forward_path')
+        self.assertEqual(right['route_phase'], 'door_lateral_exit')
+        self.assertTrue(right['require_final_orientation'])
+        self.assertEqual(real['relay3'].display_name, '导航到中转点 3')
+        self.assertEqual(points['relay3']['motion_mode'], 'lateral_path_aligned')
+        for key in ('table2', 'relay1', 'table1'):
+            self.assertEqual(real[key].navigation, points[key])
+        old = deepcopy(self.skill.definition)
+        for step in old['real_workflow']['steps']:
+            step.pop('goal_yaw_rad', None)
+            step.pop('motion_mode', None)
+        snap = compile_skill(old).snapshot()
+        self.assertEqual(next(s for s in from_snapshot(snap).real_steps if s.key == 'relay3')
+                         .navigation['motion_mode'], 'lateral_path_aligned')
+
     def test_definition_rejects_extra_navigation_skipped_open_and_wrong_proof(self):
         for mutate in (
             lambda d: d['real_workflow']['steps'].insert(2, deepcopy(d['real_workflow']['steps'][0])),
@@ -48,6 +70,8 @@ class FridgeDefinitionTests(unittest.TestCase):
             lambda d: d['real_workflow']['steps'][1].update(verification_id='VLA_GRASP_COLA'),
             lambda d: d['real_workflow']['steps'].pop(),
             lambda d: d['real_workflow']['steps'][3].update(point='relay2'),
+            lambda d: d['real_workflow']['steps'][0].update(motion_mode='lateral_path_aligned'),
+            lambda d: d['real_workflow']['steps'][0].update(goal_yaw_rad=float('nan')),
         ):
             definition = deepcopy(self.skill.definition)
             mutate(definition)

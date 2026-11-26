@@ -28,6 +28,23 @@ class VlaRuntimeStatusTests(unittest.TestCase):
             return subprocess.CompletedProcess(argv, returncode, json.dumps(value), '')
         return run
 
+    def test_camera_present_without_listener_preserves_http_controls(self):
+        value = status()
+        value['camera'].update(state='present', ready=False, frames_verified=False)
+        value['o6'].update(state='stopped', ready=False)
+        with patch('ops.vla_remote._default_runner', side_effect=self.runner(value)):
+            item = _service_status(by_id('vla'))
+        self.assertEqual(item['state'], 'partial')
+        self.assertEqual(item['health']['runtime']['camera']['state'], 'present')
+        self.assertTrue(item['health']['runtime']['http']['can_stop'])
+        value['camera']['ready'] = True
+        with self.assertRaises(ValueError):
+            vla_remote._validate_status(value)
+        value['camera']['ready'] = False
+        value['http']['state'] = 'present'
+        with self.assertRaises(ValueError):
+            vla_remote._validate_status(value)
+
     def test_manual_official_instance_is_seen_without_panel_session(self):
         with patch('ops.vla_remote._default_runner', side_effect=self.runner(status())), \
              patch('ops.tmuxctl.session_alive', side_effect=AssertionError('no panel ownership probe')):
@@ -76,6 +93,17 @@ class VlaRuntimeStatusTests(unittest.TestCase):
         value['camera']['streams']['ego_view']['ready'] = True
         report = vla_remote.runtime_status(runner=self.runner(value), force=True)
         self.assertEqual(report['http']['state'], 'unknown')
+
+    def test_camera_process_without_listener_stays_clickable(self):
+        value = status(ready=False)
+        value['camera'].update(state='present', ready=False, frames_verified=False)
+        value['preparation']['operations'] = {op: {'state': 'checking', 'warm_ready': False}
+                                              for op in ('open_fridge', 'grasp_cola')}
+        with patch('ops.vla_remote._default_runner', side_effect=self.runner(value)):
+            item = _service_status(by_id('vla'))
+        self.assertEqual(item['state'], 'partial')
+        self.assertEqual(item['health']['runtime']['camera']['state'], 'present')
+        self.assertTrue(item['health']['runtime']['http']['can_stop'])
 
     def test_o6_recovery_is_partial_without_hiding_http_or_faking_ready(self):
         for state in ('initializing', 'recovering', 'blocked'):

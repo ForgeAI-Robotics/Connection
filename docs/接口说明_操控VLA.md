@@ -26,11 +26,13 @@
 
 2026-11-16按用户要求，开门／关门共用朝向容差改为±10°，位置仍为目标中心半径5cm圆；转向目标、外层决策及最终交接均读取原scene_policy.DEFAULTS，退出旧的写死5°分支，仍需两份新定位确认。NAV28cm和开／关门目标中心没有改变。
 
-平移采用用户确认的几何方向锁存：启动时固定本段方向及其轴朝向，后续不因另一轴误差更大而松键；进入原5cm目标圆，或沿本段固定轴跨过目标投影时正常释放，再以动作后的新定位重新择向。投影到达不等于全局到位，不单独放行VLA。原定位失效／时效、取消、本体／O6／模型保护沿原路径处理。源v6连续按键资产没有可信精确落脚相位，故没有添加固定播放秒数、最少圈数或把8.16秒前移循环硬当一步；原Token、进入／循环／15帧释放保持不变。
+平移采用用户确认的几何方向锁存：启动时固定本段方向及其轴朝向，后续不因另一轴误差更大而松键；进入对应操作的目标圆，或沿本段固定轴跨过目标投影时正常释放，再以动作后的新定位重新择向。投影到达不等于全局到位，不单独放行VLA。原定位失效／时效、取消、本体／O6／模型保护沿原路径处理。源v6连续按键资产没有可信精确落脚相位，故没有添加固定播放秒数、最少圈数或把8.16秒前移循环硬当一步；原Token、进入／循环／15帧释放保持不变。
 
 参数随新建worker进程加载，已有worker不会被热改；本轮未重启服务或触发动作。只读NAV地图快照的yaw_tolerance_deg已由5改10，目标、位置半径与控制参数未变，后续正常绘图读取；显示更新不等于执行实例已加载。离线范围与历史轨迹对照见[修复验证](多端联调_操控与抓取.md#harness-yaw10-axis-latch-20261116)。
 
 ## direct-v1：直连操控与接收源选择
+
+2026-11-26，G1_2 接待站点用 `preparation.cola.source_path` 与 `preparation.cola.model_path` 将正式抓可乐权重对齐到源站串接版 `checkpoint-30000-grasp-cola` 及其 `-inference` 推理视图。未覆盖的站点沿用通用默认 `cola-101`。站点配置保存后由下一次启动的 VLA HTTP 读取，模型加载与预热状态按该实例回报核对。[两轮权重对照](多端联调_大脑导航操控真机.md#g2-grasp-source-comparison-20261126)
 
 2026-11-12 按用户要求，双模型常驻准备的三路相机最低帧率统一为20 FPS（`preparation.camera_min_fps`），生效私有配置、默认值与最低配置界限同步调整；持续15秒窗口、三路时间差≤50 ms、帧间隔≤500 ms和帧新鲜度条件保持。准备统计修订为 `three-camera-15s-20fps-v2`。该阈值用于相机准备，不改变策略动作频率或效果核验。复验见[启动与相机准备](多端联调_操控与抓取.md#capture-start-hash-gate-20261112)。
 
@@ -82,6 +84,12 @@ VLA 查询、pause、finish、cancel 继续使用原 `/v1/vla/tasks/{command_id}
 | 正式任务运行中只读控制观测链路暂不可达 | 明确的SSH／持久观测流超时或断开，仅记录原命令的观测未知并继续查询；不能推断动作已停止或成功。恢复后重新核验原控制器、O6、源、epoch及保护；身份错误、控制器明确消失、真实硬件故障仍终止 |
 
 标记仅请求接收行为，不是控制权；既有CURVE、source_gate和会话身份保持。仅正式`open_fridge/grasp_cola`工作者环境设置`VLA_OUTAGE_HOLD=1`，关门为0；未整套迁入源G1_2任务链、力控或其它策略功能。工作者启动时核对**实际运行中**NX可执行文件的标记，旧二进制返回`SONIC_VLA_OUTAGE_HOLD_REQUIRED`，不会只看磁盘新发布就宣称启用。日志沿原诊断和progress：`vla_outage_hold`、`vla_outage_history_reset`、`vla_outage_recovery_started`／`complete`、`vla_outage_session_changed`；发布成功仍非电机确认。
+
+2026-11-26 正式启动器把已有的 `VLA_OUTAGE_HOLD` 传给新建的 tmux worker。正式开门、抓取沿上表使用源断流保持和新观测恢复。显式 STOP、硬件和温度保护仍按原机制优先处理。G1_2 运行中 SONIC 指纹 `14cd23cf` 已只读核对包含对应标记。
+
+2026-11-26 修正抓取运行中的 O6 状态判断。短时读不到 O6 状态且缺少已确认的故障或进程退出证据时，任务桥沿原执行观察循环等下一次状态，源推理继续按原规则筛掉无有效手部反馈的观测。读到不同的有效实例 ID 时按原路径停机。已确认的 O6 故障、输出封锁、进程退出及 SONIC 保护继续生效。该修订随 VLA HTTP 重载后生效。[故障记录](多端联调_操控与抓取.md#g2-grasp-o6-observation-stop-20261126)
+
+同日修正抓取运行中的 SONIC 选源观测。选源状态缺失或回包未收完整时，任务桥沿原执行观察循环复查，并继续读取该轮的 O6 故障和封锁信息。收到有效状态后仍核对控制器、接收实例、源、revision、epoch、动作流及保护状态，确认失权或保护时按原路径收尾。本次沿用原轮询，不新增等待阈值。修订随 VLA HTTP 重载后生效。
 
 已在G1 NX构建ARM64发布并选择`/home/dev/sonic/releases/g1-vla-outage-hold-20261117`；`previous`保留`g1-writer-recovery-20261102-17a4093a`，兼容入口`/home/dev/sonic/gear_sonic_deploy`指向新发布。构建／选择时SONIC未运行，本轮没有启动控制器、停止原厂控制或发动作；**NX新代码需下次按原流程启动SONIC，发送端需重载VLA HTTP并创建新worker，才完整生效**。已有账本不清除、失败任务不重放、真机断流／持物恢复尚未验收。部署、回滚与离线测试范围见[移植验证](多端联调_操控与抓取.md#vla-outage-hold-applied-20261117)。
 
@@ -198,9 +206,15 @@ Connection 已接入 `GET /v1/vla/capabilities`、原提交／查询／取消路
 translation.enabled=false保留原转向／前进能力边界，不增加缺失方向。源码已写回；新的任务worker会读取新版，正在运行HTTP中已导入的生命周期不会热更新，完整一致版本需按原VLA入口重载。本轮未重启服务或发动作。此前转向退出／回站回弹算法未在本次重写；去掉退出门限不代表该轨迹已修复，真实效果仍待验。测试及备份见[VLA统一保护接入](多端联调_操控与抓取.md#harness-vla-owned-20261112)；原迁入来源见[四向接入记录](多端联调_操控与抓取.md#fridge-four-direction-implemented-20261111)。
 
 <a id="harness-o6-stage-split-20261116"></a>
+开门前伸与抓可乐右手保持采用 2026-11-25 上位机推理增量。开门前伸已自然结束且实测至少前进 1 cm 时，允许在 1.2 秒内依靠三次连续新反馈恢复候选评估，恢复当帧不续播旧动作。抓取右手在左手已保持、右腕稳定、有效反馈和连续三帧闭合预测同时满足时，最多约 0.6 秒保持原模型目标。接待任务沿用原视觉与手臂回位核验。同步与加载记录见[操控与抓取联调](多端联调_操控与抓取.md)。
+
+受管推理进程在启动时沿原安全通道轮询等待首次握手。在 sensor_preparation 期限内收到 IDLE 后继续准备；等待期间不输出动作，明确的保护状态仍按原规则处理。大脑的选源授权沿用原命令。
+
 #### 开门前身体精调与O6分阶段执行
 
-冰箱点版在现场确认机器人位置和朝向后，使用 direct 的 `POST /v1/vla/tasks/open-from-fridge`，业务 operation 仍为 `open_fridge`，附 `start_position=operator_placed`。它与普通开门共用任务注册、原命令查询、取消、开门模型和效果核验。接待执行端为该次开门保留身体准备、相机与双手观测、参考采纳和保护检查，跳过开门点位置／朝向检查与精调。旧执行端不能处理这个提交路径，不会静默改发普通开门。普通接待开门和所有关门沿用原精调流程。已发布任务按原步骤快照执行。
+冰箱点版在现场确认机器人位置和朝向后，使用 direct 的 `POST /v1/vla/tasks/open-from-fridge`，业务 operation 仍为 `open_fridge`，附 `start_position=operator_placed`。它与普通开门共用任务注册、原命令查询、取消、开门模型和效果核验。接待执行端为该次开门保留身体准备、相机与双手观测、参考采纳和保护检查，跳过开门点位置／朝向检查与精调。旧执行端不能处理这个提交路径，不会静默改发普通开门。普通接待开门和所有关门沿用原精调流程。已发布任务按原步骤快照执行。 现场摆放开门的 InitialPose 身体准备按工作站单调时钟检查最新身体反馈，接收年龄上限为 200 ms（含）；超限、未来和无效时间戳拒绝。
+
+2026-11-26 冰箱点版通过原初始站姿准备进入 `body_ready` 后，保持已确认的站姿目标等待开门策略放行。取消该阶段按速度和回传 Token 差值重新判定站姿就绪的检查。反馈新鲜度、数据有效性、SONIC 采纳、相机／O6 观测和原有保护仍按原流程执行。
 
 2026-11-16按用户授权更新源码：只对`open_fridge`且采用NAV Harness的任务，将身体准备／精调与O6执行依赖拆开。沿原DirectLifecycle、HarnessWorker、PolicyWork队列和唯一身体发布者推进，保留原任务、步骤、尝试与command_id；位置5cm圆、朝向±10°、方向锁存及源动作播放不变。关门前持物精调、关门测试和抓取不套用空手解耦。
 
@@ -287,6 +301,8 @@ translation.enabled=false保留原转向／前进能力边界，不增加缺失�
 | Worker保护与输出 | thermal_blocked触发SAFETY_OVERRIDE；未配置policy_work；匹配的alignment_cancel文件；当前publisher会话／序号缺失或非法；发包／状态持久化异常 |
 | 文件／通信异常 | 状态／命令文件不是同UID私有普通文件、JSON损坏、文件读写／fsync失败；原SSH／查询／进程调用异常。它们也能沿异常出口结束等待，不是数值阈值 |
 
+G2 接待版配套的 VLA worker 在首次准备阶段收到 `HOLD/REMOTE_STOP_SETTLING` 时，沿用已有准备期限等待 SONIC 确认普通停车已停稳。等待期间不发送 START。随后由本条命令显式 START，并核验本会话准备帧的电机发布回执。真实保护 `HOLD/EXISTING_PROTECTION` 仍封锁执行，取消按原命令处理。版本和验收状态见[三端接待对照](多端联调_大脑导航操控真机.md#g2-reception-reentry-20261125)。
+
 **prepare_pose和align都使用的采纳证据检查：任一项不满足，统一抛 `motor-stage preparation adoption confirmation required`。**
 
 1. contract_version必须为g1/stream-adoption/v1；receiver_instance_id和source_revision必须等于bootstrap绑定。
@@ -341,7 +357,7 @@ translation.enabled=false保留原转向／前进能力边界，不增加缺失�
 
 当前真机接待SOP v3在抓取及原O6＋VLM核验之后，用close_fridge完成关门站位精调、源端录制回放，再沿原O6＋VLM／finish核验推进运送。六字段请求和原command_id不变；失败、取消或UNKNOWN不自动重做或运送。旧v1/v2任务保存原快照；独立通用Planner和历史unified分支未接入此回放。
 
-本机VLA原config/g1_tasks/fridge_harness.json的close_fridge.alignment_center_pose选择关门中心，close_fridge.replay.dataset／episode选择data/g1_2_close_fridge_o6_dual_threecam_v1的episode 0；不再选择生成manifest。关门前沿用同一Harness，距中心≤5cm、yaw±5°、v6和两份新定位，详见[共用精调](#开门前harness四向位置纠偏2026-11-12vla统一保护)。
+本机 VLA 的 `config/g1_tasks/fridge_harness.json` 使用 `close_fridge.alignment_center_pose` 定义关门中心。2026-11-26 将 G1_2 关门中心沿原朝向后移 5 cm，当前 `map` 位姿为 `[-3.546065305790984, 3.920217873597268, -3.0357304847949367]`（米、米、弧度）。常规关门和单独测试关冰箱都在命令准备时读取该配置。`close_fridge.position_radius_m` 为 0.08，关门前的平移纠偏、释放和交接共用半径 8 cm 的圆形位置判据，朝向误差需 ≤10°，到位仍需两份新定位。开门继续使用半径 5 cm。回放由 `close_fridge.replay.dataset` 和 `episode` 选择 `data/g1_2_close_fridge_o6_dual_threecam_v1` 的 episode 0。[共用精调](#开门前harness四向位置纠偏2026-11-12vla统一保护)
 
 RecordedCloseWorker复用原fridge启动器、相机／reset准备、任务生命周期和唯一50Hz发布器，直接调用迁入源g1_close_fridge_replay的原load_episode／Replay函数。663帧原action.motion_token按原timestamp保持输出，总时长22.0666676秒；保留源3秒smoothstep进入录制首帧和结束后保持末帧。按时间取录制样本，不重新求解SMPL或编码、不按每tick一行改变原30Hz时间轴，不输出学习模型预测。发布包只含身体Token，录制手指目标不发送，抓取后的当前O6目标保持。
 
@@ -354,7 +370,7 @@ RecordedCloseWorker复用原fridge启动器、相机／reset准备、任务生�
 <a id="close-fridge-test"></a>
 ### 单独测试关冰箱（2026-11-12）
 
-任务网页新增“单独测试关冰箱”按钮，按登记fridge.close_test v1只执行一个close_fridge_test操控命令和其核验，不执行接待、导航、开门、抓取或运送。该测试身份直接复用close_fridge的同一DirectLifecycle／Harness／RecordedCloseWorker、原关门中心和原对齐阈值、原录制Token及单头图／ArmReturnGate核验；精调完成后直接关门，没有额外精调确认阶段。
+任务网页新增“单独测试关冰箱”按钮，按登记fridge.close_test v1只执行一个close_fridge_test操控命令和其核验，不执行接待、导航、开门、抓取或运送。该测试身份直接复用close_fridge的同一DirectLifecycle／Harness／RecordedCloseWorker、关门中心和对齐阈值、原录制Token及单头图／ArmReturnGate核验；精调完成后直接关门，没有额外精调确认阶段。
 
 请求仍是原六字段，operation=close_fridge_test，object_id／target_area继承当前Skill的关门步骤；没有导航命令，不构造navigation_proof。测试前网页按原现场确认字段提交worksite_confirmed=true，只接受source_gate真机环境和已登记的独立测试入口。该显式测试不要求先抓取，不写抓取／持物成功，不修改正式close_fridge的同任务抓取前置。相机／O6／原生采纳、定位与净空、停止及反馈保护保持；取消和网络不确定沿原command_id查询，不重复发送动作。测试成功不等于接待完成。应用和离线范围见[按钮接入验证](多端联调_操控与抓取.md#close-fridge-button-20261112)。
 
@@ -370,8 +386,10 @@ RecordedCloseWorker复用原fridge启动器、相机／reset准备、任务生�
 
 | 完成条件 | 证据来源与判据 |
 | --- | --- |
-| 冰箱门打开到可以取内部可乐的程度 | 只向 VLM 发送一张当前任务绑定的头图；要求 `door_open=true/door_closed=false` 且报告分数≥0.9。删除连续画面保持打开、像素稳定筛选及双腕图要求，模型不判断手部接触 |
+| 冰箱门已经打开 | 以一张当前任务绑定的头图为证据，要求 `door_open=true/door_closed=false` 且报告分数≥0.9。 |
 | 双臂完成回位并保持 | VLA 原 HarnessWorker 在现有控制tick内复用迁入的 `_source_auto_return.ArmReturnGate` 与 `auto_return_config.json`。双臂先离开收尾姿态区域达到 departure 条件，再同时回到配置姿态容差内，实测关节速度≤0.35rad/s并持续0.8秒；配置使用双肩／肘共8个关节，不是任意姿态静止或手指保持即可通过 |
+
+2026-11-26 开门视觉只问冰箱门是否已打开，无法看清时返回未知。G1_2 的大脑配置 `reception_real.door_verification.open_reference_dir` 启用 `head-reference-v1`。VLM 先看同一冰箱的静态 `closed.jpg` 和 `open.jpg` 参照，只给最后一张任务头图返回结论。参照图仅提供识图上下文，动作证据仍只带本轮头图收据。未设置参照目录时使用单图提示 `head-v4`。双臂回位按上表独立核验。
 
 上述双臂条件沿迁移源语义作为交接代理信号，字段名为 `arms_returned`，不冒充几何接触检测。离开判据为任一选定关节偏离中心达到原departure_tolerance×1.5并保持0.3秒；反馈年龄上限0.5秒。初始就处于收尾姿态不触发；重复反馈不累计时间，未启用／暂停／封锁及缺失、非法、过期、倒序或断档反馈按原gate复位。完成事件一经触发，在本任务内按源端语义锁存，后续姿态／速度波动不额外清除，也不再要求先重新离开再回来；源gate复位后重新完成才产生新的event_id。2026-11-09从源服务器实读核对后已移除本机额外的逐帧姿态／速度复位，参数未改变；来源哈希与复验见[本轮对齐](多端联调_操控与抓取.md#vla-door-visual-handoff-20261109)。VLA只上报该信号，下一动作仍由Brain Runtime派发，不能复用源端直接切换抓取的动作调用。
 
@@ -384,6 +402,10 @@ VLM返回后只复核头图执行身份、源时间继续前进及VLA回位event
 单次I/O仍有界：默认采样0.5秒、重试间隔3秒、分数0.9、单模型3秒、单轮总等待 `vlm_timeout_sec+2`、证据6秒；本机配置单模型5秒。某轮超时／不确定不宣布成功，下轮继续观察；原单飞I/O池避免请求重叠。旧 `stable_span_sec/max_pixel_delta` 快照字段继续忽略。原JPEG与小结果仍保存于 `door_evidence/`；第二张头图只作身份／回位复查，不作为连续开门语义证明。
 
 视觉和双臂代理通过后只产生原命令finish意图。必须等VLA内部暂停／收尾、原命令正式成功并经Runtime Verifier通过，才按SOP下发独立 `grasp_cola`；收尾失败不抓取。丢失finish回包只查原命令，不重复POST。2026-11-05—06版本曾用三张头部时序＋双腕联合VLM核验、要求稳定打开与双手离门；该条件导致11-09现场开门后仍unknown，原图、错误与逐次结果保存在[本轮排障](多端联调_操控与抓取.md#vla-door-visual-handoff-20261109)。这段历史不作为新合同的生效规则。
+
+<a id="vla-retained-pose-20261126"></a>
+
+2026-11-26 G1_2 接待的同流交接源码按源 VLA 顺序执行。大脑只在下一实体步骤是同作业点的抓可乐时，为自动视觉开门 `finish` 传入 `retain_pose_for_grasp=true`。VLA 停止开门策略，保留手部目标，原发布者用约 3 秒回站。回站后复用源 `ArmReturnGate`，在 3 秒内确认双臂实测回位稳定 0.8 秒。核对原会话电机采纳和 O6 目标连续性后，返回 `exit_state.pose_handoff.arm_return_verified=true`。该回执的 `body_stopped` 为 null，`publisher_stopped` 和 `action_port_released` 均为 false。大脑仍核验开门并用独立命令 ID 派发抓取。VLA 等待原任务的抓取派发，再校验原会话、重绑 O6 命令并切到现有常驻抓取模型。等待抓取期间随 worker 持续有效而保持站姿。反馈中断、阶段超时、取消或保护仍按原 STOP 收尾并保留 worker 首因。此路径要求配套 O6 能力 `direct-o6-pose-rebind-v1`。
 
 VLA 提前准备状态通过 `fq/vla-preparation/v1` 报告，单列开门模型 `state/warm_ready`，不把 HTTP 在线当模型已加载。纯计算准备不得创建动作发布端或接管机器人；任务仍执行最新观测、安全与交接检查。启用提前准备后，开门模型未就绪返回 `503 VLA_MODEL_NOT_WARM`；计算预热已完成但相机连续检查未通过时返回 `503 VLA_CAMERA_NOT_READY`；相机完整检查缓存失效返回 `VLA_CAMERA_CACHE_INVALID`，准备管理器停止中可返回 `VLA_PREPARATION_STOPPING`。只有原回包明确包含 `action_started=false` 与 `action_state_uncertain=false` 且身份／受理状态无矛盾，才可判定本命令未执行；大脑识别上述准备错误码，不自动重发，不把一般503或超时当作未执行。开门模型已准备后的10秒有效动作目标需真机计时，不能用离线假时钟声称达标。2026-11-10已有日志测得本轮成功开门受理到首策略动作发布13.494秒，抓取37.437秒；该开门样本未达到10秒目标，指标不等同于视频动作起点，冷启动和重复准备的拆解见[启动时延分析](多端联调_操控与抓取.md#vla-action-start-latency-20261110)。准备功能开关、模型资源管理和VLA侧实施证据以操控仓库当前交付为准；源码已在上述新实例应用；运行依赖和现场效果仍须独立核验。
 

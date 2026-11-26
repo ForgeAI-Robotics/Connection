@@ -7,6 +7,26 @@ import unittest
 
 @unittest.skipUnless(shutil.which('node'), 'Node required for browser-handler check')
 class RunningFinishPageTests(unittest.TestCase):
+    def test_finish_rejection_is_shown_before_and_after_pause(self):
+        from tests.brain.test_advice_presentation import AdvicePresentationTests
+        AdvicePresentationTests().run_browser("""
+data.state='waiting_human'; data.blocked_reason='vla_effect_confirmation';
+data.failure_detail=null; data.recovery_confirmation_enabled=false;
+data.vla_confirmation={command_id:data.control_command_id, execution_mode:'direct', state:'running',
+    finish_rejection:{http_status:403, code:'COMPLETION_AUTH_REQUIRED', message:'verifier <credential> required'}};
+let html=renderRecoveryAdvice(data);
+for (const text of ['完成确认被拒绝','HTTP 403','COMPLETION_AUTH_REQUIRED','verifier &lt;credential&gt; required']) {
+    assert(html.includes(text), text);
+}
+data.state='recovery_required'; data.pause_requested=true; data.blocked_reason='pause_without_stop_ack';
+html=renderRecoveryAdvice(data);
+assert(html.includes('pause_without_stop_ack') && html.includes('COMPLETION_AUTH_REQUIRED'));
+data.vla_confirmation.finish_rejection={status:'rejected'};
+assert(renderRecoveryAdvice(data).includes('原记录未保存具体原因'));
+data.vla_confirmation.command_id='old-command';
+assert(!renderRecoveryAdvice(data).includes('完成确认被拒绝'));
+""")
+
     def test_click_is_bound_to_original_command_and_lost_reply_never_reposts(self):
         page = Path('src/entries/web/templates/index.html').read_text()
         handler = page[page.index('        const vlaFinishIntents'):page.index('        function updateTaskButtons')]

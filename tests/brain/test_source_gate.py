@@ -407,13 +407,45 @@ class SourceGateTests(unittest.TestCase):
         port = HybridReceptionAdapter(self.nav, SimulatedManipulationClient(self.nav, delay_sec=0), navigation=self.port)
         service = create_service(self.config, model=lambda _: self.fail('No model'), port_factory=lambda _: port)
         service.body_control = self.control
+        nav_status = dict(self.nav.status(), interface_online=True,
+                          navigation_transport_ready=False, motion_ready=False)
         with patch.dict(os.environ, {'FQ_EXECUTION_STATE': str(self.root/'execution.json'),
-                'FQ_EXECUTION_LOCK': str(self.root/'execution.lock'), 'FQ_EXECUTION_BLOCK': str(self.root/'execution.blocked')}):
+                'FQ_EXECUTION_LOCK': str(self.root/'execution.lock'), 'FQ_EXECUTION_BLOCK': str(self.root/'execution.blocked')}), \
+                patch.object(self.nav, 'status', return_value=nav_status):
             service.publish('开始接待（导航真机＋操控模拟）', 'test-task', options={'reflect': False})
         self.assertEqual(service.runtime.state, 'succeeded', service.runtime.public_status())
-        self.assertEqual(len(self.nav.posts), 5)
+        self.assertEqual([goal['leg_index'] for goal in self.nav.posts], [1, 2, 3, 4, 5])
         self.assertEqual(len(port.vla._commands), 3)
         self.assertEqual(self.gate.puts, [])
+
+    def test_mixed_workflow_dispatches_navigation_after_manual_manipulation_skips(self):
+        self.config.update(brain={'reception_backend': 'real', 'capture_timeline': False,
+                                  'reasoning': {'recovery_advice': False}}, reflection={'enabled': False})
+        self.config['reception_real']['skill_file'] = str(BASELINE_PATH.with_name('reception_single_can_v2.yaml'))
+        port = HybridReceptionAdapter(self.nav, SimulatedManipulationClient(self.nav, delay_sec=0), navigation=self.port)
+        service = create_service(self.config, model=lambda _: self.fail('No model'), port_factory=lambda _: port)
+        service.body_control = self.control
+        nav_status = dict(self.nav.status(), interface_online=False, navigation_transport_ready=False)
+        with patch.dict(os.environ, {'FQ_EXECUTION_STATE': str(self.root/'execution.json'),
+                'FQ_EXECUTION_LOCK': str(self.root/'execution.lock'), 'FQ_EXECUTION_BLOCK': str(self.root/'execution.blocked')}), \
+                patch.object(self.nav, 'status', return_value=nav_status):
+            service.publish('开始接待（导航真机＋操控模拟）', 'test-task', options={'reflect': False})
+            for step in ('NAVIGATING_TO_FRIDGE', 'VLA_OPEN_FRIDGE', 'VLA_GRASP_COLA', 'VLA_CLOSE_FRIDGE'):
+                if step == 'VLA_CLOSE_FRIDGE':
+                    nav_status['interface_online'] = True
+                outcome = service.control('skip', task_id='test-task', step_id=step)
+                self.assertTrue(outcome['accepted'], outcome)
+
+        record = service.runtime.record
+        self.assertTrue(record['flow_finished'], service.runtime.public_status())
+        self.assertEqual(record['steps']['VLA_GRASP_COLA']['status'], 'manual_skipped')
+        self.assertEqual(record['steps']['VLA_CLOSE_FRIDGE']['status'], 'manual_skipped')
+        self.assertEqual([goal['leg_index'] for goal in self.nav.posts], [1, 2, 3, 4, 5])
+        relay1 = record['steps']['NAVIGATING_TO_RELAY1']['attempts'][0]['request']
+        self.assertEqual(relay1['operator_assumption']['step_id'], 'VLA_CLOSE_FRIDGE')
+        self.assertEqual(relay1['operator_assumption']['holding'], 'cola_can_1')
+        self.assertNotIn('operator_assumption', self.nav.posts[1])
+        self.assertEqual(port.vla._commands, {})
 
     def test_application_selects_new_manager_without_legacy_driver(self):
         self.control.close()

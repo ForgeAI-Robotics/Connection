@@ -154,11 +154,14 @@ real_workflow:
     - id: NAVIGATING_TO_RELAY2
       action: navigate
       point: relay2
+      # Face the relay2-to-relay3 passage before starting the through-door leg.
+      goal_yaw_rad: -1.387000
       command_prefix: nav-relay2
       timeout_sec: 900
     - id: LATERAL_TO_RELAY3
       action: navigate
       point: relay3
+      motion_mode: forward_path
       command_prefix: nav-relay3
       timeout_sec: 300
     - id: NAVIGATING_TO_TABLE1

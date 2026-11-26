@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 from PIL import Image
 
-from brain.adapters.door_verification import DoorObserver, SCHEMA, VISUAL_CONTRACT, semantic_pass
+from brain.adapters.door_verification import DoorObserver, OPEN_REFERENCE_PROMPT_REVISION, SCHEMA, VISUAL_CONTRACT, semantic_pass
 from brain.adapters.vla_camera import VlaCameraClient
 from brain.adapters.http_client import HttpContractError
 from tests.brain import test_running_finish as finish_fixture
@@ -90,6 +90,21 @@ class DoorObserverTests(unittest.TestCase):
         for key,value in [('door_open',False),('door_open',None),('confidence',float('nan')),('door_closed',True),('confidence',True)]:
             candidate=answer(); candidate[key]=value
             self.assertFalse(semantic_pass(candidate,.9))
+
+    def test_open_references_are_model_context_and_not_task_evidence(self):
+        reference_dir = Path(self.tmp.name)
+        for name, color in [('closed.jpg', 100), ('open.jpg', 200)]:
+            Image.new('RGB', (16, 16), (color,)*3).save(reference_dir/name, format='JPEG')
+        self.observer.options['open_reference_dir'] = str(reference_dir)
+        chat = self.observer.chat
+        with patch.object(self.observer, 'chat', wraps=chat) as request:
+            result = self.run_candidate()
+        self.assertEqual(result['status'], 'pass')
+        self.assertEqual(len(result['evidence']['frames']), 1)
+        self.assertEqual(result['evidence']['verifier']['prompt_revision'], OPEN_REFERENCE_PROMPT_REVISION)
+        content = request.call_args.args[1][0]['content']
+        self.assertEqual(sum(item['type']=='image_url' for item in content), 3)
+        self.assertIn('待判断图', content[-3]['text'])
 
     def test_missing_false_or_wrong_arm_receipt_does_not_call_model(self):
         for arm in (None, {}, dict(self.camera.arm, valid=False), dict(self.camera.arm, return_dwell_s=.1)):
@@ -198,6 +213,49 @@ class RuntimeDoorTests(unittest.TestCase):
         self.assertEqual([r['operation'] for r in self.vla.posts],['open_fridge','grasp_cola'])
         self.assertEqual(rt.door_observation_context()['operation'],'grasp_cola');self.assertEqual(self.vla.finish_posts,1)
         self.assertNotIn('Bearer test-only',str(rt.record))
+
+    def test_open_verifier_accepts_retained_pose_for_only_same_area_grasp(self):
+        svc = self.enabled()
+        self.vla.retain_open_pose = True
+        rt = svc.runtime
+        context, result = self.proposal(rt)
+        cid = context['command_id']
+        command = rt._request_of(cid)
+        self.assertTrue(rt.apply_door_observation(context, result, authorization='Bearer test-only'))
+        svc._drive(rt)
+        self.assertEqual([body['operation'] for body in self.vla.posts], ['open_fridge', 'grasp_cola'])
+        original = self.port.query(cid, command)
+        self.assertTrue(original['evidence']['retained_open_pose'])
+        self.assertFalse(original['stopped'])
+        self.assertFalse(original['resources_released'])
+        resolved = dict(kind='to_nav', task_id=context['task_id'], source_command_id=cid,
+                        source_request=command, target_operation='navigate', target_area=command['body']['target_area'])
+        self.assertFalse(self.port.handoff_with_context(resolved)['confirmed'])
+        resolved.update(kind='to_vla', target_operation='grasp_cola', target_area='foreign_area')
+        self.assertFalse(self.port.handoff_with_context(resolved)['confirmed'])
+
+    def test_finish_auth_rejection_is_visible_and_blocks_only_automatic_finish(self):
+        from contracts.tasks import Rejected
+        svc = self.enabled()
+        rt = svc.runtime
+        context, result = self.proposal(rt)
+        error = {'code': 'COMPLETION_AUTH_REQUIRED', 'message': 'verifier credential required'}
+        with patch.object(self.vla, 'finish', side_effect=HttpContractError(
+                'HTTP 403', status_code=403, payload={'error': error})) as finish:
+            with self.assertRaises(Rejected):
+                rt.apply_door_observation(context, result, authorization='Bearer invalid-test-token')
+            self.assertIsNone(rt.door_observation_context())
+            self.assertFalse(rt.apply_door_observation(context, result, authorization='Bearer invalid-test-token'))
+            finish.assert_called_once()
+        rejection = rt.public_status()['vla_confirmation']['finish_rejection']
+        self.assertEqual({key: rejection[key] for key in (*error, 'http_status')}, dict(error, http_status=403))
+        self.assertNotIn('invalid-test-token', str(rt.record))
+        self.assertEqual(rt.state, 'waiting_human')
+        self.assertEqual(len(self.vla.posts), 1)
+        rt.vla_effect(context['task_id'], context['command_id'], 'finish', evidence=result['evidence'],
+                      authorization='Bearer test-only', auto_advance=True)
+        svc._drive(rt)
+        self.assertEqual(rt.door_observation_context()['operation'], 'grasp_cola')
 
     def grasp_proposal(self, svc):
         from brain.adapters.door_verification import GRASP_SCHEMA, GRASP_CONTRACT

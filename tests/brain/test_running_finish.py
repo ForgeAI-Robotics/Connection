@@ -25,13 +25,14 @@ class RunningVla(DirectVla):
         self.on_wait = None
         self.completion_state = 'succeeded'
         self.lose_reply = False
+        self.retain_open_pose = False
 
     def submit_task(self, body):
         result = super().submit_task(body)
         self.commands[body['command_id']]['execution_ready_at'] = now()
         return result
 
-    def finish(self, task_id, command_id, observed, authorization):
+    def finish(self, task_id, command_id, observed, authorization, *, retain_pose=False):
         if authorization != 'Bearer test-only':
             raise HttpContractError('unauthorized', status_code=403)
         self.finish_posts += 1
@@ -39,6 +40,8 @@ class RunningVla(DirectVla):
         self.pending[command_id] = (task_id, deepcopy(observed), authorization)
         row.update(finish_requested=True, completion=dict(status='accepted', requested_from=row['state'],
             accepted_at=now(), evidence=deepcopy(observed), evidence_window_start=row['execution_ready_at']))
+        if retain_pose and self.retain_open_pose:
+            row['completion']['retain_pose_for_grasp'] = True
         if self.lose_reply:
             raise HttpContractError('finish reply timed out')
         return self.task(command_id)
@@ -56,6 +59,12 @@ class RunningVla(DirectVla):
         self.pause(task_id, command_id)
         super().finish(task_id, command_id, observed, authorization)
         row['completion'].update(status='completed', pause_completed_at=row['verification_ready_at'], completed_at=now())
+        if row['completion'].get('retain_pose_for_grasp'):
+            handoff = dict(task_id=task_id, command_id=command_id, target_area=row['target_area'],
+                           next_operation='grasp_cola', arm_return_verified=True)
+            row['exit_state'] = row['result']['exit_state'] = dict(
+                policy_stopped=True, body_stopped=None, hands_stopped=False, hold_verified=None,
+                publisher_stopped=False, action_port_released=False, pose_handoff=handoff)
         if self.completion_state == 'failed':
             row.update(state='failed', error={'code':'OBJECT_RETENTION_UNCONFIRMED','message':'holding lost'})
             row['result']['success'] = False

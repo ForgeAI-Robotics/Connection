@@ -111,8 +111,13 @@ def reception_preflight(config, task, *, client_factory=DreamClient):
         # Read the existing metadata endpoint directly, never invoke a planning/goal endpoint.
         graph = client.http.request_json('GET', '/total_scene_graph_latest.json')[0]
         contract = graph.get('agent_navigation_contract')
-        points = ({s.key: s.navigation for s in skill.phases_from_fridge() if s.kind == 'navigate'}
-                  if from_fridge else skill.navigation_points)
+        points = skill.navigation_points
+        if from_fridge:
+            points = {s.key: s.navigation for s in skill.phases_from_fridge() if s.kind == 'navigate'}
+        elif skill.real_steps:
+            real_id = skill.real_sop['id']
+            if chosen['id'] in {real_id, real_id + '.sim_manipulation'}:
+                points = {s.key: s.navigation for s in skill.phases(real=True) if s.kind == 'navigate'}
         blocked, warnings = compare_navigation_contract(points, contract,
                                                         skill.definition['contract_version'])
         report['blockers'].extend(blocked)

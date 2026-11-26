@@ -204,16 +204,24 @@ def status_from_record(record, *, live_door_receipt=None) -> dict:
         if verification_label:
             labels[spec['step_id']] = verification_label
             source_attempts = (record.get('steps', {}).get(previous['step_id']) or {}).get('attempts') or []
+            source_attempt = source_attempts[-1] if source_attempts else {}
             verified_id = bucket.get('verified_attempt_id')
-            verified = bool(marker == 'done' and verified_id and source_attempts
-                            and source_attempts[-1].get('attempt_id') == verified_id
-                            and source_attempts[-1].get('verdict') == 'PASS')
+            verified = bool(marker == 'done' and verified_id
+                            and source_attempt.get('attempt_id') == verified_id
+                            and source_attempt.get('verdict') == 'PASS')
             row = tasks[-1]
             row.update(display_name=verification_label, effect_verified=verified)
             if marker == 'skipped':
                 row.update(done=True, skipped=True, status='blocked')
             elif not manual_skip and row['status'] not in {'failure', 'unknown'}:
                 row.update(done=verified, status='success' if verified else 'pending')
+            observation_key = 'grasp_observation' if previous['kind'] == 'grasp_cola' else 'door_observation'
+            observation = source_attempt.get(observation_key) or {}
+            binding = (observation.get('evidence') or {}).get('binding') or {}
+            if (row['status'] == 'pending' and observation.get('status') == 'pass' and source_attempt.get('command_id')
+                    and binding.get('command_id') == source_attempt['command_id']
+                    and binding.get('task_id') == record.get('task_id')):
+                row['visual_check_passed'] = True
         if record.get('package') == 'reception' and spec.get('kind') in ('open_fridge', 'close_fridge'):
             operation = spec['kind']
             tasks[-1]['door_operation'] = operation
@@ -1097,6 +1105,11 @@ class TaskRuntime:
                 if prior:
                     sent_action = 'query'  # Lost replies/restarts never replay a mutation.
                 else:
+                    next_step = self._next_body(step)
+                    if (auto_advance and step.kind == 'open_fridge' and next_step
+                            and next_step.kind == 'grasp_cola' and next_step.target_area == step.target_area
+                            and (evidence or {}).get('source') == 'visual_verifier'):
+                        request['_retain_open_pose'] = True
                     controls[action] = {'evidence': deepcopy(evidence), 'status': 'requested',
                                         'auto_advance': auto_advance}
                     self._save('vla_effect_intent')
@@ -1109,20 +1122,23 @@ class TaskRuntime:
                                                  evidence=evidence, authorization=authorization)
             progress = self.runner._progress(contract, viewed)
         except Exception as exc:
-            # Keep the durable intent if a POST may have been received. Explicit validation
-            # rejections may be corrected by a new human request; never retry automatically.
+            # Keep the durable intent if a POST may have been received. A definite
+            # rejection leaves the original command available for a corrected request.
             from brain.adapters.http_client import HttpContractError
-            rejection = exc.payload if isinstance(exc, HttpContractError) and isinstance(exc.payload, dict) else {}
+            http_status = exc.status_code if isinstance(exc, HttpContractError) else None
+            payload = exc.payload if isinstance(exc, HttpContractError) else None
+            error = payload.get('error') if isinstance(payload, dict) else None
+            error = error if isinstance(error, dict) else {}
             definite = isinstance(exc, ValueError) or (
-                isinstance(exc, HttpContractError) and exc.status_code in {400, 401, 403, 409, 501}
-                and (rejection.get('error') or {}).get('code') != 'COMPLETION_CONFLICT')
+                http_status in {400, 401, 403, 409, 501} and error.get('code') != 'COMPLETION_CONFLICT')
             with self._exclusive():
                 self._reload_locked()
                 if self.record.get('revision') == revision and self.record.get('open_command_id') == command_id:
                     if sent_action != 'query' and definite:
                         previous = self._latest(step.step_id)['effect_controls'].pop(action)
                         self._latest(step.step_id).setdefault('effect_rejections', []).append(
-                            dict(previous, action=action, status='rejected'))
+                            dict(previous, action=action, status='rejected', http_status=http_status,
+                                 code=error.get('code'), message=error.get('message')))
                     self._save('vla_effect_rejected' if definite else 'vla_effect_uncertain')
             raise Rejected('VLA 核验请求未确认，请查询原命令；' + str(exc)) from exc
         with self._exclusive():
@@ -1175,6 +1191,9 @@ class TaskRuntime:
             if (not attempt or attempt.get('command_id') != self.record.get('open_command_id')
                     or confirmation.get('command_id') != attempt['command_id']
                     or (attempt.get('effect_controls') or {}).get('finish')):
+                return None
+            if any(rejection.get('action') == 'finish' and rejection.get('http_status') in {401, 403}
+                   for rejection in attempt.get('effect_rejections') or []):
                 return None
             return dict(task_id=self.record['task_id'], command_id=attempt['command_id'],
                         attempt_id=attempt['attempt_id'], revision=self.record['revision'],
@@ -1785,10 +1804,13 @@ class TaskRuntime:
 
     def _verify_outside(self, step, need_safe, need_handoff, next_id) -> bool:
         safe = None
+        retained_pose = False
         handoff_ok = True
         if step is not None and need_safe:
             answer = self._handoff(step.step_id, "safe_idle")
-            safe = bool(answer.get("available") and answer.get("confirmed"))
+            confirmed = bool(answer.get("available") and answer.get("confirmed"))
+            retained_pose = confirmed and answer.get('reason') == 'open_pose_retained_for_grasp'
+            safe = confirmed and not retained_pose
         if need_handoff:
             answer = self._handoff(next_id, need_handoff)
             handoff_ok = bool(answer.get("available") and answer.get("confirmed"))
@@ -1796,7 +1818,7 @@ class TaskRuntime:
             self._reload_locked()
             if self._halted() or self.state != "verifying":
                 return False
-            self._judge(safe_idle=safe, handoff_ok=handoff_ok, next_step_id=next_id)
+            self._judge(safe_idle=safe, handoff_ok=handoff_ok, next_step_id=next_id, retained_pose=retained_pose)
         return True
 
     def _needs_safe_idle(self, step):
@@ -1821,6 +1843,11 @@ class TaskRuntime:
             context = {"task_id": snapshot["task_id"], "step_id": step_id, "kind": kind,
                        "source_command_id": command_id,
                        "source_request": self._request_of(command_id) if command_id else None}
+            step = self.phases[self._index(step_id)]
+            target = self._next_body(step) if kind == 'safe_idle' else step
+            if target is not None:
+                context['target_operation'] = target.kind
+                context['target_area'] = target.target_area
             # The skip checked resources for its target action. Authoritative adapters
             # recheck the current boundary; others reuse that disposition.
             skipped = {item.get("step_id") for item in snapshot.get("manual_skips") or []}
@@ -2341,13 +2368,15 @@ class TaskRuntime:
             return False
         return True
 
-    def _judge(self, *, safe_idle, handoff_ok: bool, next_step_id: str):
+    def _judge(self, *, safe_idle, handoff_ok: bool, next_step_id: str, retained_pose=False):
         if self.state != "verifying" or self.record.get("dispatch_closed"):
             return
         step = self._current_step()
         if step is None:
             return
         progress = ProgressEvent.from_dict(self.record.get("pending_progress") or {})
+        if retained_pose and progress.evidence.get('retained_open_pose') is True:
+            progress.evidence['retained_open_pose_confirmed'] = True
         if self._needs_safe_idle(step):
             progress.safe_idle = bool(safe_idle)
             if safe_idle and getattr(self.port, 'requires_authoritative_handoff', False) is True:
@@ -2406,7 +2435,7 @@ class TaskRuntime:
                     self._mark(intermediate, 'skipped')
         self.record["command_unknown"] = False
         self.record["open_command_id"] = None
-        self.record["resources_cleared"] = True
+        self.record["resources_cleared"] = not retained_pose
         if next_step_id and not handoff_ok:
             self.record["cursor"] = self._index(next_step_id)
             self.record["breakpoint_phase"] = next_step_id

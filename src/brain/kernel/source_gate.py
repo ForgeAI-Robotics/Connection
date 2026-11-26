@@ -325,8 +325,22 @@ class SourceGateControl:
                        and viewed.get('stopped') is True
                        and (viewed.get('evidence') or {}).get('identity_ok') is True
                        and (viewed.get('evidence') or {}).get('time_ok') is True)
+            transferred_to = None
+            if direct and (viewed.get('evidence') or {}).get('retained_open_pose') is True:
+                handoff = raw.get('handoff') or {}
+                stop = handoff.get('retained_pose_exit') or {}
+                stopped = all(stop.get(key) is True for key in ('publisher_stopped', 'body_stopped',
+                              'hands_stopped', 'action_port_released', 'hold_verified'))
+                successor = handoff.get('retained_pose_transferred_to')
+                if isinstance(successor, str) and successor:
+                    target = self._read()['commands'].get(self._key(
+                        {'body': dict(task_id=request['body']['task_id'], command_id=successor)})) or {}
+                    if (target.get('submitted') is True and target.get('endpoint') == row.get('endpoint')
+                            and (target.get('request') or {}).get('skill') == 'grasp_cola'
+                            and (target.get('wire_body') or {}).get('target_area') == request['body'].get('target_area')):
+                        transferred_to = successor
             self._update(lambda g: g['commands'][key].update(stop_observation=deepcopy(raw), stopped=stopped))
-            return dict(stopped=stopped, raw=raw)
+            return dict(stopped=stopped, raw=raw, transferred_to=transferred_to)
 
     def cancel_task(self, task_id):
         self.start()
@@ -382,11 +396,13 @@ class SourceGateControl:
                         client.http.auth_token_env = self.settings.get('vla_token_env') or self.settings.get('token_env', 'BRAIN_CONTROL_TOKEN')
                         deadline = time.monotonic() + self.timeout
                         outcome = self.cancel_vla(client, row['request'])
-                        while not outcome['stopped'] and time.monotonic() < deadline:
+                        while not outcome['stopped'] and not outcome.get('transferred_to') and time.monotonic() < deadline:
                             time.sleep(self.poll)
                             outcome = self.cancel_vla(client, row['request'])  # GET only after the original cancel.
                     else:
                         outcome = self.cancel_navigation(dream, row['request'])
+                    if outcome.get('transferred_to'):
+                        continue  # The already submitted successor is cancelled in this same pass.
                     stopped = outcome['stopped'] and stopped
                     source_stops[source] = outcome['stopped'] and source_stops.get(source, True)
                 except (HttpContractError, ControlError) as exc:

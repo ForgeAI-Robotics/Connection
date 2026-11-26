@@ -10,6 +10,8 @@ Harness显示值是VLA原fridge_harness.json及scene_policy.DEFAULTS导出的只
 
 > **2026-10-28 独立 NAV 接入：** 已只读核对 NX 的 brain-navigation-start：启动独立 Planner，保留原 NAV Bearer 与目标／查询／取消接口。配套大脑 source_gate 模式见[接收源开关](接口说明_机器人统一网关.md#sonic-接收源开关source_gate)；无需旧联合 prepare 或 control_authorization，携带旧授权将被 NAV 拒绝。本页后续联合控制与早期路线限制按各自日期追溯，不能作为独立入口的额外前置。
 
+G1_2 正式 NAV 的 `/v1/navigation/alignment-snapshot` 从板载硬件身份确定 `robot_serial`。G1_2 启动时如果无法读取硬件序列号，或显式 `--control-robot-serial` 与板载序列号不同，NAV HTTP 拒绝启动。该修复需 NAV HTTP 加载后生效，板端验证见[G1_2 精调身份](多端联调_导航与定位.md#g2-alignment-nav-serial-20261125)。
+
 初版日期：2026-08-27  
 远端现场记录基线：2026-09-20；大脑调用规则核对：2026-10-29；五点朝向修正：2026-10-13
 契约版本：`fq/reception-lan/v1`，底层导航接口基线 `dream/g1-agent-*/v1`  

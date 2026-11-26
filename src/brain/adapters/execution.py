@@ -500,9 +500,11 @@ def interpret_observation(command_id, raw, request, *, allow_simulated=False, co
     level = str(result.get("evidence_level") or result.get("evidence_grade") or "")
     hand_only = level == "hand_state_only"
     stopped, resources = _stop_flags(skill, result, control_released)
+    retained_pose = False
     if direct_vla:
-        from contracts.vla_direct import stop_facts
+        from contracts.vla_direct import stop_facts, retained_open_pose
         stopped, resources = stop_facts(raw)
+        retained_pose = retained_open_pose(raw, result)
     simulated = (allow_simulated and raw.get('simulated') is True and result.get('simulated') is True
                  and result.get('physical_execution') is False and level == 'simulated_object')
     window = raw.get('verification_ready_at')
@@ -516,7 +518,7 @@ def interpret_observation(command_id, raw, request, *, allow_simulated=False, co
                                simulated=simulated)
     if skill in NATIVE_OPERATIONS and (raw.get('simulated') is True or result.get('simulated') is True) and not simulated:
         effect = False
-    supports = bool(effect and stopped and not hand_only and state == "succeeded")
+    supports = bool(effect and (stopped or retained_pose) and not hand_only and state == "succeeded")
     if hand_only:
         grade = "hand_state_only"
     elif supports and skill in MANIPULATION_OPERATIONS:
@@ -544,6 +546,8 @@ def interpret_observation(command_id, raw, request, *, allow_simulated=False, co
     }
     if simulated:
         evidence.update(simulated=True, physical_execution=False)
+    if retained_pose:
+        evidence['retained_open_pose'] = True
     if skill in NATIVE_OPERATIONS and not terminal and not allow_simulated:
         evidence['vla_confirmation'] = {
             'command_id': command_id, 'operation': skill, 'state': state,

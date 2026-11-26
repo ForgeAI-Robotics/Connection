@@ -15,7 +15,10 @@ from brain.adapters.http_client import HttpContractError
 from brain.adapters.vla_client import VlaClient
 from contracts.reception_lan import validate_request, InvalidRequest
 from contracts.tasks import CONTRACT_VERSION
-from contracts.vla import NATIVE_OPERATIONS, MANIPULATION_OPERATIONS, validate_request as validate_native_request
+from contracts.vla import (
+    NATIVE_OPERATIONS, MANIPULATION_OPERATIONS, manual_holding_assumed,
+    validate_request as validate_native_request,
+)
 from contracts.submission import submission_refusal
 from shared.brain_journal import CallBook
 
@@ -171,8 +174,9 @@ class HybridReceptionAdapter(BodyAdapter):
     def submit(self, command_id, request):
         if request.get('skill') == 'navigate' and self.navigation is not None:
             local = self.vla.control_status(task_id=request['body']['task_id'])
-            if local.get('active_command_id') or (request.get('required_holding')
-                    and local.get('holding') != request['required_holding']):
+            if (local.get('active_command_id')
+                    or (request.get('required_holding') and not manual_holding_assumed(request)
+                        and local.get('holding') != request['required_holding'])):
                 return self._refused(command_id, request, HttpContractError('本任务模拟操控／虚拟持物未核清',
                     status_code=409, payload={'success':False,'error':{'code':'SAFETY_NOT_READY',
                         'message':'本任务模拟操控／虚拟持物未核清'}}))
@@ -181,8 +185,9 @@ class HybridReceptionAdapter(BodyAdapter):
             return self.navigation.submit(command_id, request)
         if request.get('skill') == 'navigate' and request.get('requires_vla_clearance'):
             status = self.vla.control_status()
-            if status.get('active_command_id') or (request.get('required_holding')
-                    and status.get('holding') != request['required_holding']):
+            if (status.get('active_command_id')
+                    or (request.get('required_holding') and not manual_holding_assumed(request)
+                        and status.get('holding') != request['required_holding'])):
                 return self._refused(command_id, request, HttpContractError('模拟操控状态或持物未核清',
                     status_code=409, payload={'success':False,'error':{'code':'SAFETY_NOT_READY',
                                                                    'message':'模拟操控状态或持物未核清'}}))
@@ -265,14 +270,15 @@ class HybridReceptionAdapter(BodyAdapter):
         except HttpContractError as exc:
             answer.update(reason="control_status_unavailable", error=str(exc))
             return answer
-        ready_key = ('interface_online' if self.navigation is not None
-                     and getattr(self.navigation.authority, 'mode', '') != 'source_gate' else 'navigation_transport_ready')
+        # The navigation service owns motion readiness after goal submission.
+        ready_key = 'interface_online' if self.navigation is not None else 'navigation_transport_ready'
         idle = (nav.get(ready_key) is True
                 and "active_command_id" in nav and nav["active_command_id"] in (None, "")
                 and "active_command_state" in nav and nav["active_command_state"] is None)
         if request.get('required_holding'):
             local = self.vla.control_status(task_id=request['body']['task_id'])
-            idle = idle and not local.get('active_command_id') and local.get('holding') == request['required_holding']
+            idle = (idle and not local.get('active_command_id')
+                    and (manual_holding_assumed(request) or local.get('holding') == request['required_holding']))
         if self.navigation is not None:
             # A simulated manipulation receipt cannot clear an unresolved physical lease.
             idle = idle and not self.navigation.authority.recovery_status()['blocked']

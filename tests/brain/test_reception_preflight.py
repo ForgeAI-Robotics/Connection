@@ -23,6 +23,11 @@ class ReceptionPreflightTests(unittest.TestCase):
         self.contract = {'contract_version': self.skill.definition['contract_version'], 'frame_id': 'map',
                          'legs': [dict(p, require_final_orientation=True) for p in self.skill.definition['points'].values()]}
 
+    def real_contract(self):
+        legs = [dict(s.navigation, require_final_orientation=True)
+                for s in self.skill.phases(real=True) if s.kind == 'navigate']
+        return dict(self.contract, legs=legs)
+
     def compare(self, contract):
         return compare_navigation_contract(self.skill.definition['points'], contract, self.skill.definition['contract_version'])
 
@@ -63,7 +68,7 @@ class ReceptionPreflightTests(unittest.TestCase):
         client = Mock()
         client.status.return_value = {'interface_online': True, 'contract_version': self.contract['contract_version'],
                                       'motion_ready': False, 'motion_blockers': ['WAITING_OPERATOR_APPROVAL']}
-        client.http.request_json.return_value = ({'agent_navigation_contract': self.contract}, 200, {})
+        client.http.request_json.return_value = ({'agent_navigation_contract': self.real_contract()}, 200, {})
         factory = Mock(return_value=client)
         before = copy.deepcopy(self.config)
         r = reception_preflight(self.config, '开始接待（导航真机＋操控模拟）', client_factory=factory)
@@ -86,9 +91,10 @@ class ReceptionPreflightTests(unittest.TestCase):
         self.config['reception_real']['body_control'] = dict(enabled=True, mode='source_gate')
         client = Mock()
         client.status.return_value = dict(interface_online=True, contract_version=self.contract['contract_version'])
-        legs = self.contract['legs']
+        contract = self.real_contract()
+        legs = contract['legs']
         legs.pop(0)
-        client.http.request_json.return_value = ({'agent_navigation_contract': self.contract}, 200, {})
+        client.http.request_json.return_value = ({'agent_navigation_contract': contract}, 200, {})
         report = reception_preflight(self.config, FRIDGE_START_TASK, client_factory=Mock(return_value=client))
         self.assertEqual(report['workflow_variant'], 'real_from_fridge')
         self.assertTrue(report['ready'], report)

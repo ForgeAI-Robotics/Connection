@@ -589,6 +589,7 @@
                 if (receipt.waiting_o6) doorNote = '等待 O6 就绪';
                 else if (receipt.door_started) {
                     if (data.state === 'paused') doorNote = '已暂停';
+                    else if (data.pause_requested && data.state === 'recovery_required') doorNote = '停止尚未确认';
                     else if (data.vla_confirmation?.state === 'waiting_result_confirmation') doorNote = '等待效果确认';
                     else doorNote = receipt.door_running ? '执行中' : '已开始';
                 } else if (aligned) doorNote = '等待动作开始';
@@ -716,7 +717,7 @@
                 if (phase) {
                     const door = tasks.find(t => t.step_id === phase && t.door_operation);
                     const rows = door && doorProgressRows(door, data);
-                    const current = rows?.[1].stage_note ? rows[1] : rows?.find(t => t.stage_note && !t.done);
+                    const current = rows?.[1]?.stage_note ? rows[1] : rows?.find(t => t.stage_note && !t.done);
                     lines.push('当前步骤：' + (current ? current.display_name + ' · ' + current.stage_note : taskPhase(phase)));
                 }
                 if (reason && ['paused', 'waiting_human'].includes(data.state)) lines.push('原因：' + taskReason(reason));
@@ -730,6 +731,7 @@
                 const skipped = t.status === 'skipped';
                 const blocked = t.done && (t.status === 'blocked' || skipped);
                 const failed = t.status === 'failure' || (t.done && t.status && t.status !== 'success' && t.status !== 'blocked' && !skipped);
+                const visualPassed = t.status === 'pending' && t.visual_check_passed === true;
                 const cls = failed ? 'fail' : t.done ? (blocked ? 'done' : 'done ok') : '';
                 const insertedTag = t.inserted
                     ? ' <span style="font-size:10px;color:#fbbf24;border:1px solid #fbbf24;border-radius:4px;padding:1px 5px">↻ 失败重插</span>'
@@ -739,7 +741,7 @@
                     : '';
                 let checkStyle = 'border-color:#475569;';
                 let checkIcon = '';
-                if (t.done || failed) {
+                if (t.done || failed || visualPassed) {
                     if (failed) {
                         checkStyle = 'background:#ef4444;border-color:#ef4444;color:#fff;';
                         checkIcon = '✕';
@@ -751,9 +753,10 @@
                         checkIcon = '✓';
                     }
                 }
+                const stageNote = t.stage_note || (t.visual_check_passed ? '视觉核验已通过' : '');
                 html += `<div class="subtask-item ${cls}">
                     <div class="check" style="${checkStyle}">${checkIcon}</div>
-                    <span class="subtask-text">${taskText(t.display_name || data.phase_labels?.[t.step_id] || TASK_LABELS.phases[t.step_id] || TASK_LABELS.phases[t.subtask] || t.subtask)}${t.simulated ? '（模拟）' : ''}${insertedTag}${blockedTag}${t.stage_note ? ' · ' + taskText(t.stage_note) : ''}</span>
+                    <span class="subtask-text">${taskText(t.display_name || data.phase_labels?.[t.step_id] || TASK_LABELS.phases[t.step_id] || TASK_LABELS.phases[t.subtask] || t.subtask)}${t.simulated ? '（模拟）' : ''}${insertedTag}${blockedTag}${stageNote ? ' · ' + taskText(stageNote) : ''}</span>
                     <span class="subtask-robot">${taskText(t.robot_name)}</span>
                 </div>`;
             }
@@ -855,12 +858,20 @@
             const advice = currentRecoveryAdvice(data);
             const failure = data.failure_detail || (data.state === 'recovery_required' && data.blocked_reason
                 ? {message: data.blocked_reason, display_message: TASK_LABELS.reasons[data.blocked_reason]} : null);
-            if (!failure && !advice) return '';
+            const vla = data.vla_confirmation;
+            const finishRejection = vla?.command_id === data.control_command_id && !vla?.finish_requested
+                && !vla?.finish_intent && vla?.finish_rejection;
+            if (!failure && !advice && !finishRejection) return '';
             const phase = data.control_step_id || data.phase;
             const line = (label, value) => '<div style="margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere"><strong>'
                 + taskText(label) + '：</strong>' + taskText(value) + '</div>';
             let html = '<div class="recovery-advice" style="margin:12px 0;padding:12px;border:1px solid #475569;border-radius:8px">';
             html += line(failure ? '失败环节' : '当前环节', taskPhase(phase));
+            if (finishRejection) {
+                const reason = [finishRejection.http_status && 'HTTP ' + finishRejection.http_status,
+                    finishRejection.code, finishRejection.message].filter(Boolean).join(' · ');
+                html += line('完成确认被拒绝', reason || '原记录未保存具体原因');
+            }
             if (failure) {
                 const raw = failure.message || failure.code || '未提供原始错误';
                 if (failure.code === 'STATIC_ACTIVATION_UNCONFIRMED') {
@@ -892,7 +903,7 @@
                     html += '<button class="btn btn-outline btn-sm" onclick="confirmRecoveryAdvice()" ' + (taskControlPending || (pendingTaskControl && ['continue', 'revise_plan'].includes(advice.action)) ? 'disabled' : '') + '>'
                         + taskText(adviceActionLabels[advice.action]) + '</button>';
                 }
-            } else if (!failure?.downstream || !Object.keys(failure.downstream).length) {
+            } else if (failure && (!failure.downstream || !Object.keys(failure.downstream).length)) {
                 html += '<details data-task-detail="failure:' + encodeURIComponent(data.task_id + ':' + data.control_command_id) + '"><summary>详细信息</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">'
                     + taskText(JSON.stringify({command_id: data.control_command_id, failure}, null, 2)) + '</pre></details>';
             }

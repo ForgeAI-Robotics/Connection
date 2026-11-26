@@ -91,3 +91,28 @@ def stop_facts(raw):
                and ((not_started and confirmed('output_fenced')) or
                     all(confirmed(k) for k in ('body_stopped', 'hands_stopped', 'hold_verified'))))
     return stopped, stopped
+
+
+def retained_open_pose(raw, result):
+    """An opening strategy can end while its single publisher still holds stand."""
+    completion = raw.get('completion') or {}
+    expected = dict(task_id=raw.get('task_id'), command_id=raw.get('command_id'),
+                    target_area=raw.get('target_area'), next_operation='grasp_cola')
+    exits = (raw.get('exit_state'), result.get('exit_state'))
+    if not all(isinstance(exit_state, dict) for exit_state in exits):
+        return False
+    proof = exits[0].get('pose_handoff')
+    if proof == expected:  # Historical retained receipt with whole-body verification.
+        body_stopped = True
+    elif proof == dict(expected, arm_return_verified=True) and proof.get('arm_return_verified') is True:
+        body_stopped = None
+    else:
+        return False
+    return (raw.get('operation') == 'open_fridge' and raw.get('state') == 'succeeded'
+            and result.get('execution_mode') == 'direct' and result.get('policy_stopped') is True
+            and isinstance(completion, dict) and completion.get('retain_pose_for_grasp') is True
+            and isinstance(result.get('evidence'), dict) and result['evidence'].get('source') == 'visual_verifier'
+            and all(exit_state.get('pose_handoff') == proof and exit_state.get('body_stopped') is body_stopped
+                    and exit_state.get('policy_stopped') is True
+                    and exit_state.get('publisher_stopped') is False and exit_state.get('action_port_released') is False
+                    for exit_state in exits))

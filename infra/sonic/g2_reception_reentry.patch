@@ -1,0 +1,343 @@
+--- a/src/g1/g1_deploy_onnx_ref/include/input_interface/zmq_endpoint_interface.hpp
++++ b/src/g1/g1_deploy_onnx_ref/include/input_interface/zmq_endpoint_interface.hpp
+@@ -200,6 +200,7 @@
+     void ClearSourceInput() {
+         std::lock_guard<std::mutex> lock(data_mutex_);
+         has_new_data_=false;buffered_header_={};buffered_buffers_.clear();
++        active_input_session_.clear(); last_input_sequence_=-1;
+         stream_status_->Reset("source_changed");
+         ResetStreamedMotion(false);
+         mode_transaction_.RetireSource();
+@@ -392,6 +393,14 @@
+                     operator_state.play = false;
+                     reinitialize_heading = true; // reset the heading state
+                 }
++                // A new START must wait for a new frame, even in the same mode.
++                {
++                    std::lock_guard<std::mutex> lock(current_motion_mutex);
++                    has_external_token_state_ = false;
++                    external_token_state_.SetData({});
++                    std::atomic_store(&decoded_receipt_, StreamControlStatus::Receipt{});
++                }
++                accepted_update_ns_.store(0);
+                 // reset streaming buffers when enabling to avoid mixing with stale data
+                 ResetStreamedMotion(); // This also resets protocol version in the merger
+                 { std::lock_guard<std::mutex> lock(data_mutex_); has_new_data_ = false; }
+@@ -458,6 +467,11 @@
+                     has_new_data_ = false; // consumed
+                     if constexpr (DEBUG_LOGGING) {
+                         std::cout << "[ZMQEndpointInterface] *** Starting ZMQ processing ***" << std::endl;
++                    }
++                    if (buffered_header_.admitted_source=="vla") {
++                        if (active_input_session_.empty() || buffered_header_.input_session_id!=active_input_session_
++                            || buffered_header_.input_sequence<=last_input_sequence_) return;
++                        last_input_sequence_=buffered_header_.input_sequence;
+                     }
+                     const auto packet_kind = mode_transaction_.Classify(
+                         buffered_header_.mode_session, buffered_header_.mode_seq,
+@@ -697,7 +711,23 @@
+     void NoteStreamTokenAdopted(StreamControlStatus::Receipt r) override { stream_status_->TokenAdopted(r); }
+     void NoteStreamMotorPublished(StreamControlStatus::Receipt r, std::uint64_t tick) override { stream_status_->MotorPublished(r,tick); }
+     void ResetStreamWitness(const char* reason) { stream_status_->Reset(reason); }
+-
++    void StopStreaming() {
++        if (use_zmq_stream) {
++            std::lock_guard<std::mutex> lock(data_mutex_);
++            use_zmq_stream = false;
++            has_new_data_ = false;
++            mode_transaction_.RetireSource();
++            committed_mode_epoch_.store(0);
++        }
++        active_input_session_.clear(); last_input_sequence_=-1;
++        stream_status_->Reset("safe_hold");
++    }
++
++    void BindStreamStart(const std::string& session, std::int64_t sequence) {
++        // Set and consumed on the input thread. Legacy NAV does not require VLA session tags.
++        active_input_session_=session;
++        last_input_sequence_=sequence;
++    }
+     void TriggerZMQToggle() {
+         toggle_zmq_mode = true;
+     }
+@@ -719,6 +749,8 @@
+     std::atomic<bool> external_token_holds_pose_{false};
+     std::shared_ptr<StreamControlStatus> stream_status_=std::make_shared<StreamControlStatus>();
+     StreamControlStatus::Receipt buffered_receipt_, decoded_receipt_;
++    std::string active_input_session_;
++    std::int64_t last_input_sequence_=-1;
+     std::atomic<bool> stream_fault_latched_{false};
+     std::atomic<std::uint64_t> committed_mode_epoch_{0};
+     std::atomic<std::int64_t> accepted_update_ns_{0};
+--- a/src/g1/g1_deploy_onnx_ref/include/input_interface/zmq_manager.hpp
++++ b/src/g1/g1_deploy_onnx_ref/include/input_interface/zmq_manager.hpp
+@@ -254,6 +254,8 @@
+ 
+       // Translate received command to control flags and handle mode switching
+       bool trigger_zmq_toggle = false;
++      std::string stream_session;
++      std::int64_t stream_sequence = -1;
+       {
+         std::lock_guard<std::mutex> lock(command_mutex_);
+         if (latest_command_.valid) {
+@@ -287,6 +289,11 @@
+               ? (latest_command_.planner ? ManagedMode::PLANNER : ManagedMode::STREAMED_MOTION)
+               : active_mode_;
+           
++          if (may_switch && latest_command_.start && new_mode == ManagedMode::STREAMED_MOTION) {
++            trigger_zmq_toggle = true;
++            stream_session = start_session_;
++            stream_sequence = start_sequence_;
++          }
+           if (new_mode != active_mode_) {
+             // Trigger safety reset on mode switch
+             TriggerSafetyReset();
+@@ -336,7 +343,9 @@
+       if (active_mode_ == ManagedMode::STREAMED_MOTION && pose_interface_) {
+         // In streamed motion mode: update pose interface
+         pose_interface_->update();
+-        if (trigger_zmq_toggle) {
++        if (trigger_zmq_toggle && !pose_interface_->use_zmq_stream && !pose_interface_->StreamFaultLatched()
++            && !emergency_stop_ && !stop_control_ && !safe_hold_control_) {
++          pose_interface_->BindStreamStart(stream_session, stream_sequence);
+           pose_interface_->TriggerZMQToggle();
+           std::cout << "[ZMQManager] ZMQ streaming enabled" << std::endl;
+         }
+@@ -404,7 +413,7 @@
+       // LowCmd ownership. Clear cached planner/upper-body/hand commands now;
+       // the controller-level latch supplies the validated standing Token.
+       if (safe_hold_control_) {
+-        if (pose_interface_) pose_interface_->ResetStreamWitness("safe_hold");
++        if (pose_interface_) pose_interface_->StopStreaming();
+         if (planner_state.enabled) {
+           planner_state.enabled = false;
+           planner_state.initialized = false;
+@@ -901,6 +910,15 @@
+       }
+       
+       // Accumulate start/stop with OR logic
++      if (cmd.start) {
++        if (hdr.admitted_source=="vla" && (hdr.input_session_id.empty() || hdr.input_sequence<1)) {
++          if (!cmd.stop) return;
++          cmd.start=false;
++        } else {
++          start_session_=hdr.input_session_id;
++          start_sequence_=hdr.input_sequence;
++        }
++      }
+       latest_command_.start = latest_command_.start || cmd.start;
+       latest_command_.stop = latest_command_.stop || cmd.stop;
+       latest_command_.planner = cmd.planner;  // Overwrite (mode should be latest)
+@@ -1380,6 +1398,9 @@
+     // ------------------------------------------------------------------
+     ManagedMode active_mode_;           ///< Current operational mode (PLANNER or STREAMED_MOTION).
+     
++    // Protected by command_mutex_; these are the tags of the explicit START, not a new grant.
++    std::string start_session_;
++    std::int64_t start_sequence_ = -1;
+     std::mutex command_mutex_;          ///< Guards access to latest_command_.
+     CommandMessage latest_command_;     ///< Most recent (or accumulated) command message.
+     
+--- a/src/g1/g1_deploy_onnx_ref/include/thermal_relief.hpp
++++ b/src/g1/g1_deploy_onnx_ref/include/thermal_relief.hpp
+@@ -45,6 +45,8 @@
+     double now=0, telemetry_time=0, yaw=0, casing=0, winding=0;
+     uint64_t sequence=0;
+     bool enabled=false, higher_priority=false, stable=false, rotation_allowed=false;
++    bool remote_stop=false;
++    std::int64_t stop_reference_ns=0, stand_publication_ns=0;
+     bool acceptance_request=false;
+     bool source_online=false, source_fresh=false, pause_ack=false, resume_ack=false, command_valid=false, manual_resume=false;
+     std::string source;
+@@ -78,13 +80,46 @@
+   double trigger_casing() const {return trigger_casing_;}
+   double trigger_winding() const {return trigger_winding_;}
+   Phase phase() const {return phase_;}
++  double telemetry_timeout() const {return c_.telemetry_timeout;}
+   uint64_t episode() const {return episode_;}
+   const std::string& source() const {return source_;}
+   Output Tick(const Input& in) {
+     const bool test_request=in.acceptance_request && !acceptance_used_;
+     if(in.acceptance_request) acceptance_used_=true;
+-    if(in.higher_priority) { Set(Phase::Hold,in.now,"EXISTING_PROTECTION"); return Result(false); }
++    if(in.higher_priority || (in.remote_stop && (phase_!=Phase::Idle || in.now<release_until_))) { Set(Phase::Hold,in.now,"EXISTING_PROTECTION"); return Result(false); }
+     if(phase_==Phase::Crouch) return Result(true);
++    if(in.remote_stop) {
++      // The native STOP latch owns the body throughout this branch. Only the
++      // thermal arbiter may report IDLE; only a subsequent explicit START can release STOP.
++      const bool fresh = std::isfinite(in.now) && std::isfinite(in.telemetry_time)
++          && in.now >= in.telemetry_time && in.now-in.telemetry_time <= c_.telemetry_timeout
++          && std::isfinite(in.casing) && std::isfinite(in.winding)
++          && in.casing >= -40 && in.winding >= -40 && in.sequence >= last_seq_;
++      if(fresh && (in.casing >= c_.casing || in.winding >= c_.winding)) {
++        Set(Phase::Hold,in.now,"EXISTING_PROTECTION");
++        return Result(false);
++      }
++      const double publication_age = in.now - in.stand_publication_ns * 1e-9;
++      const bool published = in.stop_reference_ns > 0 && in.stand_publication_ns >= in.stop_reference_ns
++          && publication_age >= 0 && publication_age <= c_.telemetry_timeout;
++      if(!fresh || !in.stable || !in.command_valid || !published || in.stop_reference_ns != last_stop_reference_
++          || last_tick_<0 || in.now<=last_tick_ || in.now-last_tick_>c_.telemetry_timeout) {
++        stop_stable_since_=-1;
++      } else if(stop_stable_since_<0) {
++        stop_stable_since_=in.now;
++      }
++      last_stop_reference_ = in.stop_reference_ns;
++      last_tick_=in.now; last_seq_=in.sequence;
++      Output out=Result(false);
++      if(stop_stable_since_>=0 && in.now-stop_stable_since_>=c_.settle) {
++        out.reason="REMOTE_STOP_SETTLED";
++      } else {
++        out.phase=Phase::Hold;
++        out.reason="REMOTE_STOP_SETTLING";
++      }
++      return out;
++    }
++    stop_stable_since_=-1; last_stop_reference_=0;
+     if(!std::isfinite(in.now) || (last_tick_>=0 && (in.now<=last_tick_ || in.now-last_tick_>.2))) {
+       if(phase_==Phase::Idle) {hot_since_=-1;last_tick_=in.now;return Result(false);}
+       Set(Phase::Crouch,in.now,"CONTROL_CLOCK_GAP");return Result(true);
+@@ -231,6 +266,8 @@
+   bool acceptance_active_=false,acceptance_used_=false;
+   Config c_;Asset asset_;Token stand_,output_,blend_from_,recovery_target_{};
+   Phase phase_=Phase::Idle;std::string source_,reason_;uint64_t episode_=0,last_seq_=0;
++  std::int64_t last_stop_reference_=0;
++  double stop_stable_since_=-1;
+   double release_until_=0,entered_=0,last_tick_=-1,hot_since_=-1,cool_since_=-1,stable_since_=-1,rearm_after_=0;
+   double last_yaw_=0,yaw_progress_=0,trigger_casing_=0,trigger_winding_=0;
+ };
+--- a/src/g1/g1_deploy_onnx_ref/src/g1_deploy_onnx_ref.cpp
++++ b/src/g1/g1_deploy_onnx_ref/src/g1_deploy_onnx_ref.cpp
+@@ -670,6 +670,8 @@
+     std::atomic<bool> remote_safe_return_transition_active_{false};
+     std::atomic<std::int64_t> hardware_safe_hold_reached_ns_{0};
+     std::atomic<std::int64_t> remote_safe_hold_reached_ns_{0};
++    std::atomic<std::int64_t> settled_stop_feedback_ns_{0};
++    std::atomic<std::int64_t> published_stop_command_ns_{0};
+     bool streamed_network_input_stale_ = false;
+     bool streamed_network_input_new_sample_ = false;
+     bool streamed_network_token_valid_ = false;
+@@ -1976,8 +1978,15 @@
+       in.telemetry_time = std::chrono::duration<double>(feedback.timestamp.time_since_epoch()).count();
+       in.sequence = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(feedback.timestamp.time_since_epoch()).count());
+       in.enabled = operator_state.play;
++      in.remote_stop = remote_safe_hold_latched_.load(std::memory_order_acquire);
++      const auto stop_reference_ns = remote_safe_hold_reached_ns_.load(std::memory_order_acquire);
+       in.higher_priority = hardware_safety_level_.load(std::memory_order_acquire) != HardwareSafetyLevel::kNormal
+-        || remote_safe_hold_latched_.load(std::memory_order_acquire);
++          || planner_timing_fault_.load() || shutdown_damping_requested_.load()
++          || input_interface_->StreamFaultLatched();
++      if(in.remote_stop && stop_reference_ns>0 && !remote_safe_return_transition_active_.load()) {
++        in.stop_reference_ns = stop_reference_ns;
++        in.stand_publication_ns = published_stop_command_ns_.load(std::memory_order_acquire);
++      }
+       const auto peer = thermal_channel_->peer(in.now);
+       in.source = peer.fresh ? peer.id : thermal_relief_->source();
+       // Once a local turn starts, network loss may not release its ownership.
+@@ -2008,9 +2017,13 @@
+           if (m.temperature()[1] > in.winding) hottest_winding_motor = i;
+           in.casing=std::max(in.casing,static_cast<double>(m.temperature()[0]));
+           in.winding=std::max(in.winding,static_cast<double>(m.temperature()[1]));
+-          dq=std::max(dq,std::abs(static_cast<double>(m.dq())));
+-        }
+-        for(int i=0;i<3;++i) omega=std::max(omega,std::abs(static_cast<double>(imu.gyroscope()[i])));
++          dq=std::isfinite(m.dq()) ? std::max(dq,std::abs(static_cast<double>(m.dq())))
++                                   : std::numeric_limits<double>::infinity();
++        }
++        for(int i=0;i<3;++i) {
++          const double gyro=imu.gyroscope()[i];
++          omega=std::isfinite(gyro) ? std::max(omega,std::abs(gyro)) : std::numeric_limits<double>::infinity();
++        }
+         in.stable=std::isfinite(norm) && std::abs(norm-1)<.02
+           && 1-2*(q[1]*q[1]+q[2]*q[2])>std::cos(12*3.141592653589793/180)
+           && dq<.6 && omega<.3;
+@@ -2018,6 +2031,8 @@
+       if (token_state_data_.size()!=64) return false;
+       std::copy(token_state_data_.begin(),token_state_data_.end(),in.source_token.begin());
+       auto out=thermal_relief_->Tick(in);
++      settled_stop_feedback_ns_.store(in.remote_stop && out.phase==ThermalRelief::Phase::Idle
++          ? static_cast<std::int64_t>(in.telemetry_time * 1e9) : 0, std::memory_order_release);
+       thermal_channel_->publish(out,thermal_relief_->source());
+       if(out.phase!=thermal_last_phase_ || out.reason!=thermal_last_reason_) {
+         std::cout << "[ThermalRelief] phase=" << ThermalRelief::Name(out.phase)
+@@ -4517,6 +4532,14 @@
+         const bool sent = lowcmd_publisher_->Write(dds_low_command);
+         if (sent) {
+           last_sent_command_buffer_.SetData(*selected);
++          if (mc && selected==&candidate && remote_safe_hold_latched_.load() &&
++              !remote_safe_return_transition_active_.load() &&
++              hardware_safety_level_.load()==HardwareSafetyLevel::kNormal &&
++              vendor_physical_state_!=VendorPhysicalState::kVendor &&
++              vendor_physical_state_!=VendorPhysicalState::kVendorTerminal) {
++            published_stop_command_ns_.store(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                command_data.timestamp.time_since_epoch()).count(), std::memory_order_release);
++          }
+           if (selected == &candidate && mc && mc->stream_receipt &&
+               vendor_physical_state_ != VendorPhysicalState::kVendor &&
+               vendor_physical_state_ != VendorPhysicalState::kVendorTerminal &&
+@@ -6136,8 +6159,15 @@
+                  "management stop command may terminate SONIC"
+               << std::endl;
+         }
+-        if (input_interface_->CheckAndClearSafeResumeRequest() && !planner_timing_fault_.load() &&
+-            hardware_safety_level_.load() == HardwareSafetyLevel::kNormal) {
++        const auto reached = remote_safe_hold_reached_ns_.load(std::memory_order_acquire);
++        const auto feedback_ns = settled_stop_feedback_ns_.load(std::memory_order_acquire);
++        const auto now_ns = StreamControlStatus::Now();
++        const bool stop_ready = !thermal_relief_ || !remote_safe_hold_latched_.load()
++            || (reached > 0 && feedback_ns >= reached && now_ns >= feedback_ns
++                && (now_ns-feedback_ns)*1e-9 <= thermal_relief_->telemetry_timeout());
++        if (input_interface_->CheckAndClearSafeResumeRequest() && stop_ready &&
++            !shutdown_damping_requested_.load() && !input_interface_->StreamFaultLatched()
++            && !planner_timing_fault_.load() && hardware_safety_level_.load() == HardwareSafetyLevel::kNormal) {
+           stream_entry_restart_requested_.store(true);
+           remote_safe_hold_latched_ = false;
+           remote_safe_hold_reached_ns_.store(0, std::memory_order_release);
+--- a/src/g1/g1_deploy_onnx_ref/tests/remote_stop_test.cpp
++++ b/src/g1/g1_deploy_onnx_ref/tests/remote_stop_test.cpp
+@@ -125,6 +125,20 @@
+     send(false,false,true); // mode-only packet cannot release the hold
+     assert(!manager.CheckAndClearSafetyReset()); hold();
+   }
++  // Same-mode STOP -> explicit START: no cached input, then one new input.
++  // A repeated START cannot flip the active stream off.
++  for(int cycle=0;cycle<2;++cycle) {
++    send(true,false,false); consume();
++    assert(manager.CheckAndClearSafeResumeRequest());
++    assert(!manager.HasExternalTokenState());
++    for(int i=0;i<100 && !manager.HasExternalTokenState();++i) {
++      auto p=PosePacket(4,0);pub.send(zmq::buffer(p),zmq::send_flags::none);
++      std::this_thread::sleep_for(std::chrono::milliseconds(5));manager.update();consume();
++    }
++    assert(manager.HasExternalTokenState());
++    send(true,false,false);consume();assert(manager.HasExternalTokenState());
++    send(false,true,true);hold();assert(manager.CheckAndClearSafeHoldRequest());
++  }
+   // Reproduce the old 5-second timeout window. Hold must persist without packets.
+   auto end=std::chrono::steady_clock::now()+std::chrono::milliseconds(5200);
+   while(std::chrono::steady_clock::now()<end) {
+--- a/src/g1/g1_deploy_onnx_ref/tests/thermal_relief_test.cpp
++++ b/src/g1/g1_deploy_onnx_ref/tests/thermal_relief_test.cpp
+@@ -18,6 +18,22 @@
+ };
+ int main(){
+  {Gate::Config c;assert(c.rearm==15);}
++ // Two nominal task stops are independently witnessed. Neither one owns output.
++ {Fixture f; f.in.casing=50; f.in.winding=60;
++  for(int round=0;round<2;++round) {
++   f.in.remote_stop=true; f.in.stop_reference_ns=0;
++   for(int n=0;n<130;++n){auto o=f.tick();assert(o.phase==Gate::Phase::Hold && !o.override_token);}
++   f.in.stop_reference_ns=1;
++   for(int n=0;n<130;++n){f.in.stand_publication_ns=static_cast<std::int64_t>(f.in.now*1e9);f.tick();}
++   auto o=f.tick();assert(o.phase==Gate::Phase::Idle && o.reason=="REMOTE_STOP_SETTLED" && !o.override_token);
++   f.in.stable=false;assert(f.tick().phase==Gate::Phase::Hold);f.in.stable=true;
++   f.in.remote_stop=false;f.tick();
++  }}
++ {Fixture f;f.in.remote_stop=true;f.in.higher_priority=true;f.tick();
++  f.in.higher_priority=false;f.in.stop_reference_ns=1;f.ticks(130);assert(f.gate.phase()==Gate::Phase::Hold);}
++ {Fixture f;f.in.remote_stop=true;f.in.casing=70;f.tick();f.in.casing=50;
++  f.in.stop_reference_ns=1;f.ticks(130);assert(f.gate.phase()==Gate::Phase::Hold);}
++ {Fixture f;f.turn();f.in.remote_stop=true;assert(f.tick().phase==Gate::Phase::Hold);}
+  {Fixture f;f.wait();f.ticks(3000);assert(f.gate.phase()==Gate::Phase::WaitOperator);f.in.manual_resume=true;f.tick();assert(f.gate.phase()==Gate::Phase::Resume);f.in.resume_ack=true;f.tick();assert(f.gate.phase()==Gate::Phase::Recover);f.ticks(200);assert(f.gate.phase()==Gate::Phase::Idle);}
+  {Fixture f;f.wait();f.in.manual_resume=true;f.tick();f.in.resume_ack=true;f.ticks(200);assert(f.gate.phase()==Gate::Phase::Idle);
+   f.in.casing=66;f.ticks(30);assert(f.gate.phase()==Gate::Phase::Crouch);assert(f.tick().reason=="ROTATION_NOT_ELIGIBLE");}

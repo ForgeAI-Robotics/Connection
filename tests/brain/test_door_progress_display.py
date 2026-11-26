@@ -74,6 +74,59 @@ class DoorProgressTests(unittest.TestCase):
         row, = status_from_record(record)['subtask_list']
         self.assertNotIn('door_progress', row)
 
+    def test_visual_pass_is_shown_without_completing_the_verification_row(self):
+        for operation, observation_key in [('open_fridge', 'door_observation'),
+                                           ('grasp_cola', 'grasp_observation'),
+                                           ('close_fridge', 'door_observation')]:
+            with self.subTest(operation=operation):
+                record = self.record(operation)
+                record['phase_specs'].append(dict(step_id='verify', kind='verify'))
+                attempts = record['steps']['door']['attempts']
+                binding = dict(task_id='t', command_id='c')
+                attempts[0][observation_key] = dict(status='pass', evidence={'binding': binding})
+                view = status_from_record(record)
+                row = view['subtask_list'][1]
+                self.assertTrue(row['visual_check_passed'])
+                self.assertFalse(row['done'])
+                self.assertFalse(row['effect_verified'])
+                self.assertEqual(view['completed'], 0)
+                binding['task_id'] = 'old-task'
+                self.assertNotIn('visual_check_passed', status_from_record(record)['subtask_list'][1])
+                binding['task_id'] = 't'
+                attempts.append(dict(command_id='new-command', attempt_id='new-attempt'))
+                self.assertNotIn('visual_check_passed', status_from_record(record)['subtask_list'][1])
+
+    def test_browser_renders_single_row_fridge_start_and_visual_progress(self):
+        from tests.brain.test_advice_presentation import AdvicePresentationTests
+        AdvicePresentationTests().run_browser("""
+data.state='waiting_human'; data.phase=data.control_step_id='VLA_OPEN_FRIDGE';
+data.blocked_reason='vla_effect_confirmation'; data.failure_detail=null; data.recovery_advice=null;
+data.total=2;
+data.subtask_list=[{step_id:'VLA_OPEN_FRIDGE', door_operation:'open_fridge', start_position:'operator_placed',
+    door_progress:{door_started:true, door_running:true}, status:'pending', done:false},
+    {step_id:'VERIFYING_FRIDGE_OPEN', display_name:'确认冰箱已打开且双手离开门', status:'pending', done:false}];
+renderTaskProgress(data);
+const progress=nodes['task-progress'];
+assert(progress.innerHTML.includes('当前步骤：开冰箱 · 执行中'));
+const verifyRow = () => progress.innerHTML.split('<div class="subtask-item ').find(row => row.includes('确认冰箱已打开且双手离开门'));
+assert(!verifyRow().includes('>✓</div>'));
+data.subtask_list[1].visual_check_passed=true;
+renderTaskProgress(data);
+assert(progress.innerHTML.includes('确认冰箱已打开且双手离开门 · 视觉核验已通过'));
+assert(verifyRow().includes('>✓</div>'));
+assert(progress.innerHTML.includes('成功 0/2'));
+data.state='recovery_required'; data.pause_requested=true; data.blocked_reason='pause_without_stop_ack';
+renderTaskProgress(data);
+assert(progress.innerHTML.includes('开冰箱 · 停止尚未确认'));
+assert(progress.innerHTML.includes('视觉核验已通过'));
+data.pause_requested=false;
+data.subtask_list[0].status='failure';
+renderTaskProgress(data);
+assert(progress.innerHTML.includes('>✕</div>'));
+assert(verifyRow().includes('>✓</div>'));
+assert(progress.innerHTML.includes('成功 0/2'));
+""")
+
     def test_browser_rows_for_each_receipt_and_missing_evidence(self):
         page = Path('src/entries/web/templates/index.html').read_text()
         code = page[page.index('        function doorProgressRows'):page.index('        function renderTaskProgress')]

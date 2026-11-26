@@ -14,7 +14,8 @@ class Verifier:
             return "FAIL"
         if contract.requires_object_evidence and evidence.get("grade") != "object":
             return "UNKNOWN"
-        if contract.requires_safe_idle and not progress.safe_idle:
+        retained_open = contract.skill == 'open_fridge' and evidence.get('retained_open_pose_confirmed') is True
+        if contract.requires_safe_idle and not (progress.safe_idle or retained_open):
             return "UNKNOWN"
         if evidence.get("identity_ok") is not True or evidence.get("time_ok") is not True:
             return "UNKNOWN"

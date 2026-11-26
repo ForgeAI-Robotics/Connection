@@ -171,7 +171,8 @@ class SourceGateBodyAdapter(SourceGateNavigationAdapter):
                 raise ValueError('须等待 VLA 执行中或已暂停后才能提交效果证据')
             window = raw.get('execution_ready_at') if raw['state'] == 'running' else raw.get('verification_ready_at')
             validate_evidence(body['operation'], body['object_id'], evidence, window)
-            raw = self.vla.finish(body['task_id'], command_id, evidence, authorization)
+            options = {'retain_pose': True} if request.get('_retain_open_pose') is True else {}
+            raw = self.vla.finish(body['task_id'], command_id, evidence, authorization, **options)
         else:
             raise ValueError('未知 VLA 核验操作')
         return self._view(command_id, raw, request)
@@ -200,6 +201,16 @@ class SourceGateBodyAdapter(SourceGateNavigationAdapter):
         if not command or not request:
             return answer
         source = self.query(command, request)
+        body = request.get('body') or {}
+        evidence = source.get('evidence') or {}
+        if (context['kind'] in {'safe_idle', 'to_vla'} and not context.get('manual_skips')
+                and context.get('target_operation') == 'grasp_cola'
+                and context.get('target_area') == body.get('target_area')
+                and context['task_id'] == body.get('task_id') and request.get('skill') == 'open_fridge'
+                and source.get('terminal') == 'succeeded' and evidence.get('retained_open_pose') is True
+                and evidence.get('identity_ok') is True and evidence.get('time_ok') is True
+                and evidence.get('effect_verified') is True):
+            return dict(answer, source=source, confirmed=True, reason='open_pose_retained_for_grasp')
         if (context.get('manual_skips') and context['kind'] == 'to_nav'
                 and request.get('skill') in NATIVE_OPERATIONS):
             # Manual disposition replaces the business/hand outcome. Navigation

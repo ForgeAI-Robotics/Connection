@@ -65,13 +65,16 @@ class VlaClient:
         return self.http.request_json('POST', f'/v1/vla/tasks/{quoted}/pause',
             {'task_id': task_id}, accepted_statuses=(200, 202))[0]
 
-    def finish(self, task_id, command_id, evidence, authorization):
+    def finish(self, task_id, command_id, evidence, authorization, *, retain_pose=False):
         if not isinstance(authorization, str) or not authorization.startswith('Bearer ') or not authorization[7:].strip():
             raise ValueError('完成确认需要授权核验方的 Bearer 凭据')
         quoted = urllib.parse.quote(str(command_id), safe='')
         # Credentials are request-local: never kept in config, task records or CallBook.
+        body = {'task_id': task_id, 'evidence': evidence}
+        if retain_pose:
+            body['retain_pose_for_grasp'] = True
         return self.http.request_json('POST', f'/v1/vla/tasks/{quoted}/finish',
-            {'task_id': task_id, 'evidence': evidence}, accepted_statuses=(200, 202),
+            body, accepted_statuses=(200, 202),
             headers={'Authorization': authorization})[0]
 
     def camera_status(self):
