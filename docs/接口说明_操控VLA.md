@@ -36,7 +36,7 @@
 
 2026-11-12 按用户要求，双模型常驻准备的三路相机最低帧率统一为20 FPS（`preparation.camera_min_fps`），生效私有配置、默认值与最低配置界限同步调整；持续15秒窗口、三路时间差≤50 ms、帧间隔≤500 ms和帧新鲜度条件保持。准备统计修订为 `three-camera-15s-20fps-v2`。该阈值用于相机准备，不改变策略动作频率或效果核验。复验见[启动与相机准备](多端联调_操控与抓取.md#capture-start-hash-gate-20261112)。
 
-2026-11-23 双模型准备可用 `preparation.parallel_model_warmup: true` 让开冰箱和抓可乐各自通过现有模型管理器并行检查、加载和预热。默认仍串行，G1_2 目前也保持默认。模式在新 VLA HTTP 进程启动时读取，聚合准备状态以 `parallel_model_warmup` 报告选中的模式。两套模型须各自通过预热，继续共用相机连续验证，执行时仍只允许一个任务租约。 [实测对比](多端联调_操控与抓取.md#vla-parallel-warmup-20261123)
+2026-11-23 双模型准备可用 `preparation.parallel_model_warmup: true` 让开冰箱和抓可乐各自通过现有模型管理器并行检查、加载和预热。默认仍串行；G1_2 自 2026-11-30 起启用，相机修复后的复验见[并行预热复验](多端联调_操控与抓取.md#vla-parallel-warmup-20261130)。模式在新 VLA HTTP 进程启动时读取，聚合准备状态以 `parallel_model_warmup` 报告选中的模式。两套模型须各自通过预热，继续共用相机连续验证，执行时仍只允许一个任务租约。 [实测对比](多端联调_操控与抓取.md#vla-parallel-warmup-20261123)
 
 2026-11-23 按用户要求，G1_2 正式配置的 `preparation.camera_window_sec` 调整为 10 秒，未覆盖的部署仍默认 15 秒。VLA 读取新配置后报告 `three-camera-10s-20fps-v2`。最低 20 FPS、三路同步差上限 50 ms、最大帧间隔和帧新鲜度检查维持原值，过期、未来或缺路仍会清零连续窗口。 [对时与启动复验](多端联调_部署与通信.md#g1-2-lan-time-20261123)
 
@@ -503,6 +503,8 @@ VLA 提前准备状态通过 `fq/vla-preparation/v1` 报告，单列开门模型
 
 VLA的start沿原 `run_agent_vla_runtime.sh start → runtime_lifecycle.Lifecycle` 组织HTTP、相机和O6，不是业务任务启动。健康组件复用，明确缺失的组件调用原入口；必须在原任务／worker／输出归属核清且满足原启动确认后才允许修复依赖，活动或未知任务不动组件。最终仍需三路新帧、模型准备及O6全部核验，HTTP在线或创建进程不单独表示start成功。
 
+2026-11-30 起，冷启动的静态检查只做 `run_brain_vla_bridge.sh check-start` 与 `check`，不再调用独立的 `run_native_action_stack.sh check`，因为后者按启动器默认检查点（`open-fridge-new`、`cola-101`）检查，而在用模型加载前已由准备管理器按配置检查点运行同一 `launch.py check`。SSH 恢复后，HTTP 启动与相机、O6 的复用或启动并行执行，结果在全部结束后一起报告，HTTP 已启动时模型继续加载，不自动重试，就绪条件不变。改动前 11-27 18:41 的一次冷启动约 41 秒，其中这项重复检查约 9 秒；G1_2 的两个模型同日起同时加载。
+
 2026-11-23 起，G1_2 的显式启动在相机和 O6 探测前调用原 SSH 恢复脚本。若复用连接缺失，按站点固定的主机密钥和现有私有凭据尝试一次重连，核验 NX 主机名、machine-id 和序列号后再继续。网络不可达、超时、认证失败、主机密钥不符、身份读不到或复用路径异常会返回具体错误。仅点启动才恢复连接，状态轮询和停止 HTTP 维持原行为。 [实测记录](多端联调_部署与通信.md#g1-2-three-end-migration)
 
 G1_2 三路相机冷启动由面板后台执行。工作站启动器通过 SSH 直接调用板端已获免密授权的 `sudo -n /usr/bin/systemctl`，在顶部预览服务活动时先停止预览，再启动三路相机服务。授权异常会立即返回 sudo 错误。
@@ -727,7 +729,14 @@ cd <VLA_BRIDGE_ROOT>
 ./run_agent_vla_runtime.sh stop
 ```
 
-当前 direct-v1 的 stop 只停止 VLA HTTP；O6 反馈与保持服务继续运行，不停止 SONIC、相机，也不代表动作停止。任务执行中启动器可拒绝停服务，应按原任务 cancel／查询处理，不以杀进程伪造收尾。
+当前 direct-v1 的 stop 只停止 VLA HTTP；O6 反馈与保持服务继续运行，不停止 SONIC、相机，也不代表动作停止。
+
+```bash
+cd <VLA_BRIDGE_ROOT>
+BRAIN_VLA_REAL_ACTION_ACK=PHYSICAL_ESTOP_READY ./run_agent_vla_runtime.sh stop-all
+```
+
+2026-11-30 新增的 stop-all 在 HTTP 排空期间调用 O6 原停止入口，再停止 HTTP，两个常驻模型随之卸载；不停止相机、SONIC 或 NAV。规则见[统一 VLA 服务](接口说明_控制面板.md#vla-unified-runtime)。任务执行中启动器可拒绝停服务，应按原任务 cancel／查询处理，不以杀进程伪造收尾。
 
 检查失败时先查看原始 blocker：HTTP 在线而 `service_ready=false` 不代表可执行；仅 `:5556` 空闲也不代表交接完成。独立停止被拒绝时保留原 `command_id`，核查操控端任务与控制权，按操控命令取消接口处理；不能用大脑“取消任务”冒充远端已停止。
 

@@ -13,6 +13,7 @@ const STATE_LABEL = {
 const REMOTE_ACTION_LABEL = {restart: "重启",
   start: "启动",
   stop: "停止",
+  "stop-all": "停止全部",
   "stand-enter": "站立 Enter",
 };
 
@@ -342,6 +343,15 @@ function card(item) {
       button.disabled = item.health?.runtime?.http?.can_stop !== true;
       button.title = item.health?.runtime?.http?.reason || "停止前需确认 HTTP 实例及任务状态";
     }
+    if (item.id === "vla" && action === "stop-all") {
+      const runtime = item.health?.runtime || {};
+      const httpStopped = runtime.http?.state === "stopped";
+      const nothingLeft = httpStopped && runtime.o6?.state === "stopped";
+      button.disabled = nothingLeft || !(httpStopped || runtime.http?.can_stop === true);
+      button.title = nothingLeft ? "HTTP 和 O6 都已停止"
+        : httpStopped ? "HTTP 已停止；将停止 O6，相机不停"
+        : runtime.http?.reason || "停止 HTTP（含两个模型）和 O6，相机不停";
+    }
     actions.append(button);
     hasActions = true;
   });
@@ -490,7 +500,7 @@ function render(full) {
   $("layer-hint").textContent = {
     brain: "点击上方卡片查看对应服务的运行日志。",
     environment: "选择 SIMPLE 仿真或真机，应用后到任务网页开始测试。",
-    robot: "VLA 启动准备相机、O6 和接口；已启用的开门模型也会提前准备。停止保留相机和 O6。导航与网关独立管理。",
+    robot: "VLA 启动：SSH 后同时准备接口（含两个模型加载）、相机和 O6，在运行的直接复用。停止 HTTP 保留相机和 O6；停止全部再停 O6，相机不停。导航与网关独立管理。",
   }[selectedLayer];
   document.querySelector(".workspace").classList.toggle("environment", environment);
   $("execution-settings").hidden = !environment;
@@ -580,7 +590,9 @@ async function act(item, action) {
           ? "已收到启动。正在准备相机、O6 和接口，并等待已启用的开门模型就绪 …"
           : item.id === "vla" && action === "stop"
             ? "已收到停止。正在确认 VLA 接口和已启用的模型服务退出；相机和 O6 保留运行 …"
-            : `正在${{start: "启动", stop: "停止", restart: "重启"}[action] || action} ${item.name} …`;
+            : item.id === "vla" && action === "stop-all"
+              ? "已收到停止全部。VLA 接口先停止接任务，再停 O6，最后关闭接口（两个模型随之卸载）；相机保留运行 …"
+              : `正在${{start: "启动", stop: "停止", restart: "重启"}[action] || action} ${item.name} …`;
   showServiceOperation(item, progress, false, true);
   let text = "", failed = false;
   try {

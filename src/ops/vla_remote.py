@@ -21,7 +21,8 @@ from ops.services import _load_dotenv
 DEFAULT_REMOTE_DIR = "/home/lgj_4090/文档/sonic_wbc/g1_brain_vla_bridge"
 START_ACK = "PHYSICAL_ESTOP_READY"
 ASKPASS = Path(__file__).resolve().parent / "ssh_askpass.sh"
-ALLOWED_ACTIONS = {"start", "stop", "status"}
+ALLOWED_ACTIONS = {"start", "stop", "stop-all", "status"}
+ACTION_LABELS = {"start": "启动", "stop": "停止", "stop-all": "停止全部"}
 _HISTORY: deque[str] = deque(maxlen=120)
 STATUS_SCHEMA = 'fq/vla-runtime-status/v1'
 ACTION_SCHEMA = 'fq/vla-runtime-action/v1'
@@ -106,6 +107,11 @@ def _remote_script(action: str) -> tuple[str, float]:
         return remote, 600.0
     if action == "stop":
         return f"cd {remote_dir} && {runtime} stop", 60.0
+    if action == "stop-all":
+        # HTTP stop plus O6's existing stop entry, which keeps the operator
+        # acknowledgement requirement; the robot camera is not stopped.
+        return (f"cd {remote_dir} && BRAIN_VLA_REAL_ACTION_ACK={shlex.quote(cfg['ack'])} "
+                f"{runtime} stop-all"), 120.0
     return f"cd {remote_dir} && {runtime} status-json", 15.0
 
 
@@ -382,8 +388,13 @@ def _action_result(action, stdout):
         if result.get('ok') is not True or result.get('confirmed') is not True:
             raise RuntimeError(result.get('message') or 'VLA 启停结果未确认')
         http = status['http']
-        confirmed = (http['state'] == 'stopped' if action == 'stop'
-                     else http['state'] == 'running' and all(status[n].get('ready') is True for n in ('http', 'camera', 'o6')) and _model_ready(status))
+        if action == 'stop':
+            confirmed = http['state'] == 'stopped'
+        elif action == 'stop-all':
+            confirmed = http['state'] == 'stopped' and status['o6'].get('state') == 'stopped'
+        else:
+            confirmed = (http['state'] == 'running' and all(status[n].get('ready') is True for n in ('http', 'camera', 'o6'))
+                         and _model_ready(status))
         if not confirmed:
             raise RuntimeError('VLA 回执与组件状态不一致，不能确认操作完成')
         if not isinstance(result.get('message'), str) or not result['message'].strip():
@@ -396,8 +407,8 @@ def _action_result(action, stdout):
 def run(action: str, *, runner: Optional[Runner] = None):
     if action == 'status':
         return runtime_status(runner=runner, force=True)
-    if action not in {'start', 'stop'}:
-        raise ValueError('VLA 仅支持启动和停止 HTTP')
+    if action not in ACTION_LABELS:
+        raise ValueError('VLA 仅支持启动、停止 HTTP 和停止全部')
     if not _ACTION_LOCK.acquire(blocking=False):
         raise RuntimeError('已有 VLA 启停操作正在进行，请等待原操作结果')
     try:
@@ -480,7 +491,7 @@ def _action_failure_message(action, completed):
         detail = ''
     elif detail and detail in message:
         detail = ''
-    label = '启动' if action == 'start' else '停止'
+    label = ACTION_LABELS.get(action, '停止')
     text = f'VLA {label}未完成：{message}' + ('；' + detail if detail else '') + '。详情见 VLA 日志。'
     return text[:700]
 
@@ -488,7 +499,9 @@ def _action_failure_message(action, completed):
 def _run_action(action: str, *, runner: Optional[Runner] = None):
     argv, timeout, env = ssh_argv(action)
     if action == "start":
-        record("先做训练采集 preflight／source，再调用 VLA 官方启动器；核验或启动相机与 O6 后启动 HTTP；NX 网关独立管理；仅新进程继承采集配置")
+        record("先做训练采集 preflight／source，再调用 VLA 官方启动器；SSH 后同时准备 HTTP（含两个模型加载）、相机与 O6，在运行的直接复用；NX 网关独立管理；仅新进程继承采集配置")
+    elif action == "stop-all":
+        record("停止全部：HTTP 先停止接任务，再停 O6，最后停 HTTP（两个模型随之卸载）；相机不停")
     else:
         record(f"远程执行 VLA {action}")
     record(_sanitize_argv(argv))

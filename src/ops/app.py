@@ -201,7 +201,7 @@ def create_app(*, switch_pool=None):
                         _stop(service)
                         _start(service)
                     else:
-                        _remote_extra(service, action)
+                        result = _remote_extra(service, action)
             except Exception as exc:
                 return jsonify({"ok": False, "confirmed": False, "error": str(exc)}), 400
             if service.remote_control == 'ssh_vla':

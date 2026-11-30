@@ -422,10 +422,10 @@ def catalog() -> list[Service]:
             controllable=False,
             log_service="vla",
             remote_control="ssh_vla",
-            remote_actions=("start", "stop"),
+            remote_actions=("start", "stop", "stop-all"),
             confirm_start=True,
             confirm_start_message=(
-                "将由 VLA 启动器核验并复用正常的相机与 O6，缺失时准备后启动 HTTP。"
+                "将由 VLA 启动器核验并复用正常的相机与 O6，缺失的与 HTTP 同时启动。"
                 "不会重启异常的在用组件。确认现场急停可用？"
             ),
             confirm_stop=True,
@@ -433,7 +433,12 @@ def catalog() -> list[Service]:
                 "将只停止 VLA HTTP 接口及其图像订阅，相机和 O6 保留运行；NAV 和 SONIC 不受影响。"
                 "若任务正在执行，远端会拒绝停止。确定继续？"
             ),
-            note="启动统一核验相机、O6 和 HTTP；停止只关闭 HTTP，保留相机与 O6",
+            action_confirms=((
+                "stop-all",
+                "将停止 VLA HTTP（开冰箱、抓可乐两个模型随之卸载）和 O6 手部服务；机器人上的相机不停，"
+                "NAV 和 SONIC 不受影响。请确认手里没有拿东西；任务执行中远端会拒绝停止。确定继续？",
+            ),),
+            note="启动统一核验相机、O6 和 HTTP；停止 HTTP 保留相机与 O6；停止全部再停 O6，相机不停",
             health=vla_remote.health,
         ),
         Service(

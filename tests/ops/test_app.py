@@ -53,7 +53,8 @@ class PanelAppTests(unittest.TestCase):
         self.assertTrue(all(item["controllable"] for item in payload["brain"]))
         self.assertTrue(all(not item["controllable"] for item in payload["robot"] if item['id'] != 'gateway'))
         robot = {item["id"]: item for item in payload["robot"]}
-        self.assertEqual(robot["vla"]["remote_actions"], ["start", "stop"])
+        self.assertEqual(robot["vla"]["remote_actions"], ["start", "stop", "stop-all"])
+        self.assertIn("stop-all", robot["vla"]["action_confirms"])
         self.assertEqual(
             robot["dream"]["remote_actions"],
             [],

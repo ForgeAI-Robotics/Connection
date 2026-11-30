@@ -186,7 +186,11 @@ def _stop(service) -> None:
     tmuxctl.stop_unmanaged(service)
 
 
-def _remote_extra(service, action: str) -> None:
+def _remote_extra(service, action: str):
+    if service.remote_control == "ssh_vla":
+        if action not in service.remote_actions:
+            raise RuntimeError(f"{service.name} 不支持 {action}")
+        return vla_remote.run(action)
     if service.remote_control == "ssh_dream":
         if action not in service.remote_actions:
             raise RuntimeError(service.disabled_reason)

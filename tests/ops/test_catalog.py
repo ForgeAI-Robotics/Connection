@@ -37,8 +37,9 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("导航入口待同步", dream.disabled_reason)
         self.assertFalse(dream.action_confirms)
         self.assertEqual(vla.remote_control, "ssh_vla")
-        self.assertEqual(vla.remote_actions, ("start", "stop"))
+        self.assertEqual(vla.remote_actions, ("start", "stop", "stop-all"))
         self.assertTrue(vla.confirm_start)
+        self.assertIn("相机不停", dict(vla.action_confirms)["stop-all"])
 
     def test_task_status_health_does_not_dump_json(self):
         body = json.dumps(

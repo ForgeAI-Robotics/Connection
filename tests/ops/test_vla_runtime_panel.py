@@ -159,6 +159,39 @@ class VlaRuntimeStatusTests(unittest.TestCase):
         started = vla_remote.run('start', runner=self.action_runner(action_result()))
         self.assertTrue(started['status']['camera']['ready'])
 
+    @staticmethod
+    def stop_all_result():
+        result = action_result('stop-all', message='HTTP（含两个模型）和 O6 已停止；相机未停止',
+                               status=status(running=False))
+        result['status']['o6'].update(state='stopped', ready=False)
+        return result
+
+    def test_stop_all_confirms_only_when_http_and_o6_are_stopped(self):
+        result = vla_remote.run('stop-all', runner=self.action_runner(self.stop_all_result()))
+        self.assertTrue(result['confirmed'])
+        self.assertEqual(result['status']['camera']['state'], 'running')
+        o6_running = self.stop_all_result(); o6_running['status']['o6'].update(state='running', ready=True)
+        http_running = self.stop_all_result(); http_running['status'] = status()
+        for bad in (o6_running, http_running, action_result('stop')):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                vla_remote.run('stop-all', runner=self.action_runner(bad))
+
+    def test_stop_all_failure_is_labelled_and_endpoint_never_fabricates(self):
+        refused = self.stop_all_result(); refused.update(ok=False, confirmed=False, message='HTTP 已停止；O6 未停止：hold')
+        runner = lambda *args: subprocess.CompletedProcess(args, 1, 'VLA_RUNTIME_RESULT '+json.dumps(refused)+'\n', '')
+        with self.assertRaisesRegex(RuntimeError, '^VLA 停止全部未完成：HTTP 已停止；O6 未停止'):
+            vla_remote.run('stop-all', runner=runner)
+        app = create_app()
+        self.addCleanup(lambda: [w.shutdown(wait=False) for w in app.extensions['workers']])
+        client = app.test_client()
+        with patch('ops.vla_remote.run', return_value=self.stop_all_result()) as run:
+            r = client.post('/api/services/vla/stop-all')
+        self.assertEqual(r.status_code, 200, r.json)
+        self.assertTrue(r.json['confirmed']); self.assertIn('相机未停止', r.json['message'])
+        run.assert_called_once_with('stop-all')
+        with patch('ops.vla_remote.run', return_value='legacy text'):
+            self.assertEqual(client.post('/api/services/vla/stop-all').status_code, 502)
+
     def test_nonzero_receipt_displays_short_failure_and_keeps_full_log(self):
         result=action_result('start',ok=False,confirmed=False)
         result['message']='VLA service step failed: tmux'
@@ -450,6 +483,39 @@ const other=card({id:'beta',name:'独立服务',state:'up',controllable:true});
 assert(other.children[0].children.every(b=>!b.disabled));
 assert(other.children[1].hidden);
 
+'''
+        r = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_stop_all_button_follows_http_and_o6_state(self):
+        source = Path('src/ops/static/panel.js').read_text()
+        card = source[source.index('function card('):source.index('function updateBrainSummary(')]
+        script = r'''
+const assert=require('node:assert/strict');
+let selected='vla';const serviceOperations=new Map();
+const STATE_LABEL={up:'通',partial:'部分',stopped:'已停止',unknown:'未知'};
+const REMOTE_ACTION_LABEL={start:'启动',stop:'停止','stop-all':'停止全部'};
+const escapeHtml=s=>String(s);const healthLine=()=>'';const vlaComponentLines=()=>[];const vlaSummaryLines=()=>[];
+function selectService(){} function act(){}
+function element(){return {dataset:{},children:[],details:{scrollTop:0},classList:{toggle(){}},setAttribute(){},
+ appendChild(v){this.children.push(v);},append(v){this.children.push(v);},
+ querySelector(s){return s==='.meta'?this.details:null;},
+ querySelectorAll(){return this.children;}};}
+const document={createElement:element};
+function actionButton(label,fn){return {textContent:label,onclick:fn,disabled:false};}
+''' + card + r'''
+const stopAll=(http,o6,state)=>card({id:'vla',name:'VLA 服务',state,remote_actions:['start','stop','stop-all'],
+ health:{runtime:{http,o6}}}).children[0].children[2];
+let b=stopAll({state:'running',can_stop:true},{state:'running',ready:true},'up');
+assert.equal(b.textContent,'停止全部');assert.equal(b.disabled,false);
+b=stopAll({state:'running',can_stop:false,reason:'active task'},{state:'running',ready:true},'busy');
+assert.equal(b.disabled,true);assert.equal(b.title,'active task');
+b=stopAll({state:'stopped',can_stop:false},{state:'running',ready:true},'stopped');
+assert.equal(b.disabled,false);assert(b.title.includes('将停止 O6'));
+b=stopAll({state:'stopped',can_stop:false},{state:'stopped',ready:false},'stopped');
+assert.equal(b.disabled,true);assert.equal(b.title,'HTTP 和 O6 都已停止');
+b=stopAll({state:'running',can_stop:true},{state:'running',ready:true},'unknown');
+assert.equal(b.disabled,true);
 '''
         r = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=10)
         self.assertEqual(r.returncode, 0, r.stderr)

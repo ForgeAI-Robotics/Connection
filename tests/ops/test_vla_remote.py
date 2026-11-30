@@ -44,6 +44,15 @@ class VlaRemoteTests(unittest.TestCase):
         self.assertIn("./run_agent_vla_runtime.sh stop", remote)
         self.assertNotIn("BRAIN_VLA_REAL_ACTION_ACK", remote)
 
+    def test_stop_all_keeps_the_o6_ack_and_never_targets_the_camera(self):
+        argv, timeout, _env = vla_remote.ssh_argv("stop-all")
+        remote = argv[-1]
+        self.assertTrue(remote.endswith("./run_agent_vla_runtime.sh stop-all"))
+        self.assertIn("BRAIN_VLA_REAL_ACTION_ACK=PHYSICAL_ESTOP_READY", remote)
+        self.assertNotIn("camera", remote.lower())
+        self.assertNotIn("preflight", remote)
+        self.assertGreaterEqual(timeout, 60)
+
     def test_permission_denied_is_translated(self):
         def runner(_argv, _timeout, env=None):
             return subprocess.CompletedProcess(
