@@ -9,6 +9,7 @@ from contracts.tasks import Rejected
 from brain.adapters.ports import select_backend, target_identity
 from brain.storage.tasks import load_existing
 from brain.service_support import runtime_dir, control_task
+from brain.extensions import Extensions, ReconcileExtensionRequest, extension_name
 from shared.diagnostic_context import diagnostic_context, task_fields, report_exception
 
 
@@ -16,12 +17,16 @@ _ADMISSION = threading.RLock()
 
 
 class BrainService:
-    def __init__(self, config, planning, port_factory, *, reflection=None, runtime_factory=None, reasoner=None):
+    def __init__(self, config, planning, port_factory, *, reflection=None, runtime_factory=None, reasoner=None,
+                 extensions=None):
         self.config = config
         self.planning = planning
         self.port_factory = port_factory
         self.reflection = reflection
         self.reasoner = reasoner
+        self.extensions = extensions if extensions is not None else Extensions()
+        self.discover_extension_target = lambda extension: extension.discover_target()
+        self.wrap_extension_port = lambda port: port
         self.runtime = None
         self.plan_call = lambda runtime, options: self.planning.plan(runtime, options)
         self.select_call = lambda task, options: self.reasoner.select(task, options)
@@ -37,14 +42,24 @@ class BrainService:
 
     def publish(self, task, task_id, *, resume=False, options=None):
         from contracts.task_control import control_action
+        extension = None
+        if isinstance(task, dict):
+            if resume or not task_id:
+                raise Rejected("业务扩展需要显式的原始 task_id，续跑请走原任务控制接口")
+            extension = self.extensions.for_task(task)
+            task, parameters = extension.parse(task_id, task)
+            options = {"entry": (options or {}).get("entry") or "business_extension",
+                       "reflect": False, "extension_request": parameters}
         if control_action(task):
             raise Rejected("任务控制指令应使用控制入口，不创建新任务")
         from contracts.teaching import is_start
-        teaching = is_start(task)
+        teaching = extension is None and is_start(task)
         from shared.execution_profile import admission
         with admission(), _ADMISSION:
             if resume:
                 runtime = self.attach()
+                if extension_name(runtime.record) and not task_id:
+                    raise Rejected("继续扩展任务必须指定原任务编号")
                 if task_id and task_id != runtime.record.get("task_id"):
                     raise Rejected("续跑 task_id 与当前任务不符")
                 if runtime.state in {"recovery_required", "paused", "waiting_human"}:
@@ -56,7 +71,17 @@ class BrainService:
             task_id = task_id or uuid.uuid4().hex
             existing = load_existing(runtime_dir(self.config)) or {}
             if existing.get("task_id") == task_id:
+                if (extension and extension_name(existing) == extension.name
+                        and (existing.get("selection") or {}).get("extension_request") == parameters
+                        and existing.get("plan_ready") is True):
+                    return dict(self._extension_receipt(existing, extension, parameters), replayed_receipt=True)
+                if extension:
+                    raise ReconcileExtensionRequest("请核对原任务编号；本次未重复派发")
                 raise Rejected("task_id 已存在；续跑须使用原任务的恢复入口")
+            if extension:
+                from brain.storage.tasks import KernelStore
+                if any(event.get("task_id") == task_id for event in KernelStore(runtime_dir(self.config)).read_events()):
+                    raise ReconcileExtensionRequest("原任务已有持久化事件，请按原编号核对")
             authority = getattr(self, 'body_control', None)
             if authority is not None:
                 from contracts.body_control import ControlError
@@ -70,22 +95,67 @@ class BrainService:
                 options = dict(options, worksite_confirmed_at=stamp())
             # Own a cancellable task before any model or remote planning call.
             from brain.adapters.ports import UnselectedPort
-            runtime = self.runtime_factory(self.config, UnselectedPort(), package="teaching" if teaching else "generic")
+            package = extension.name if extension else ("teaching" if teaching else "generic")
+            runtime = self._runtime(UnselectedPort(), package, extension)
             desc = task if isinstance(task, str) else (task[0] if task else "")
             from shared.execution_profile import applied_profile
             runtime.open_task(task_id, task_desc=desc, execution_backend="unselected", planning=True,
                               execution_target={"backend": "unselected"},
                               reflection_enabled=not teaching and options.get("reflect", True) is not False,
                               origin={"entry": options.get("entry", "api"),
+                                      "business_extension": extension.name if extension else None,
                                       "environment_revision": (applied_profile() or {}).get("revision")})
             self._adopt(runtime)
-        runtime.plan(lambda: self._plan_task(runtime, options))
+        if extension:
+            runtime.plan(lambda: self._plan_task(runtime, options, extension))
+        else:
+            runtime.plan(lambda: self._plan_task(runtime, options))
+        if extension:
+            record = runtime.snapshot()
+            if not record.get("plan_ready"):
+                reason = record.get("blocked_reason") or "扩展计划未就绪"
+                if record.get("state") not in {"succeeded", "cancelled", "failed"}:
+                    runtime.request_cancel()
+                return {"accepted": False, "requested_task_id": task_id, "error": reason}
+            self._launch(runtime)
+            return self._extension_receipt(record, extension, parameters)
         self._launch(runtime)
         return self._response(runtime)
 
-    def _plan_task(self, runtime, options):
+    def _runtime(self, port, package, extension=None):
+        if extension is None:
+            return self.runtime_factory(self.config, port, package=package)
+        return self.runtime_factory(self.config, port, package=package, extension=extension)
+
+    @staticmethod
+    def _extension_receipt(record, extension, parameters):
+        return {**extension.receipt_fields(parameters), "accepted": True, "status": "accepted",
+                "task_id": record["task_id"], "package": extension.name, "state": record["state"],
+                "execution_target": {"backend": extension.backend}}
+
+    def _plan_task(self, runtime, options, extension=None):
         with diagnostic_context(**task_fields(runtime.record)):
+            if extension:
+                return self._plan_extension(runtime, extension, options["extension_request"])
             return self._plan_task_with_context(runtime, options)
+
+    def _plan_extension(self, runtime, extension, parameters):
+        from contracts.planning import Plan
+        from brain.reasoning import selection
+
+        target = self.discover_extension_target(extension)
+        if not isinstance(target, dict) or target.get("backend") != extension.backend:
+            raise Rejected("扩展未提供与登记后端一致的冻结目标")
+        port = self.wrap_extension_port(extension.build_port(target))
+        chosen = dict(selection(extension.name, "extension", "已校验外部业务请求",
+                                sop=extension.sop), extension_request=parameters)
+        if not runtime.bind_execution(chosen, extension.backend, target, port):
+            return Plan(())
+        plan = self.plan_call(runtime, {"business_extension": extension})
+        kinds = extension.physical_skills | extension.observation_skills
+        if any(step.kind not in kinds or not step.evidence for step in plan.steps):
+            raise Rejected("扩展计划包含未登记或缺少效果合同的技能")
+        return plan
 
     def _plan_task_with_context(self, runtime, options):
         from contracts.planning import Plan
@@ -250,6 +320,20 @@ class BrainService:
             runtime.public_status()
             return runtime
         backend = self._execution_backend(existing)
+        extension = self.extensions.for_record(existing)
+        if extension and backend != "unselected":
+            if backend != extension.backend:
+                raise Rejected("原任务的扩展后端与声明不一致")
+            try:
+                port = self.wrap_extension_port(extension.build_port(existing.get("execution_target")))
+            except Rejected:
+                if not ignore_target_change:
+                    raise
+                from brain.adapters.ports import UnselectedPort
+                port = UnselectedPort()
+            runtime = self._runtime(port, extension.name, extension)
+            self._adopt(runtime)
+            return runtime
         changed = self._target_changed(existing)
         if changed and not ignore_target_change:
             raise Rejected("执行地址或后端已变化，先恢复原配置再核对原命令")
@@ -259,7 +343,7 @@ class BrainService:
             port = UnselectedPort()
         else:
             port = self._port(backend or "")
-        runtime = self.runtime_factory(self.config, port, package=existing.get("package") or "reception")
+        runtime = self._runtime(port, existing.get("package") or "reception", extension)
         self._adopt(runtime)
         return runtime
 
@@ -270,6 +354,9 @@ class BrainService:
         with admission(check_block=(action in {'continue', 'skip'})), _ADMISSION:
             existing = load_existing(runtime_dir(self.config)) or {}
             current_id = existing.get('task_id')
+            extension = self.extensions.for_record(existing)
+            if extension and (not task_id or action == "skip"):
+                raise Rejected("业务扩展控制必须指定原任务，且当前合同不支持跳步")
             if action == 'skip' and (not task_id or not isinstance(step_id, str) or not step_id):
                 raise Rejected('跳过必须指定 task_id 和 step_id')
             if task_id is not None and task_id != current_id:
@@ -291,14 +378,15 @@ class BrainService:
             if not current_id or existing.get('state') in TERMINAL_STATES:
                 return {'accepted': True, 'completed': True, 'no_op': True,
                         'task_id': current_id, 'state': existing.get('state'),
+                        **({'scope': 'extension_and_task'} if extension else {}),
                         'message': '当前没有进行中的任务，无需操作'}
-            if action == 'cancel':
+            if action == 'cancel' and not extension:
                 from brain.adapters.ports import UnselectedPort
                 runtime = self.runtime_factory(self.config, UnselectedPort(),
                                                package=existing.get('package') or 'reception')
                 self._adopt(runtime)
             else:
-                runtime = self.attach()
+                runtime = self.attach(ignore_target_change=bool(extension and action == "cancel"))
             if action in {'continue', 'skip'} and (step_id is not None or expected_command_id is not None):
                 current = runtime.public_status()
                 if ((step_id is not None and step_id != (current.get('control_step_id') or ''))

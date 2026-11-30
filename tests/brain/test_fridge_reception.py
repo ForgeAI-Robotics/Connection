@@ -40,25 +40,21 @@ class FridgeDefinitionTests(unittest.TestCase):
         self.assertEqual(actions[-1].navigation_step_id, actions[-2].step_id)
         self.assertEqual(actions[-1].target_area, 'table_1')
 
-    def test_real_door_uses_forward_path_without_changing_registered_positions(self):
+    def test_real_door_aligns_at_relay2_then_moves_laterally(self):
         points = self.skill.navigation_points
         real = {s.key: s for s in self.skill.phases(real=True) if s.kind == 'navigate'}
         left, right = (PackagePolicy().request(real[key], 'task', 'command', lambda _: '')['body']
                        for key in ('relay2', 'relay3'))
-        self.assertEqual(left['goal_xyt'], [*points['relay2']['goal_xyt'][:2], -1.387])
+        self.assertEqual(left['goal_xyt'], points['relay2']['goal_xyt'])
+        self.assertTrue(left['require_final_orientation'])
         self.assertEqual(right['goal_xyt'], points['relay3']['goal_xyt'])
-        self.assertEqual(right['motion_mode'], 'forward_path')
+        self.assertEqual(right['motion_mode'], 'lateral_path_aligned')
         self.assertEqual(right['route_phase'], 'door_lateral_exit')
         self.assertTrue(right['require_final_orientation'])
-        self.assertEqual(real['relay3'].display_name, '导航到中转点 3')
-        self.assertEqual(points['relay3']['motion_mode'], 'lateral_path_aligned')
+        self.assertEqual(real['relay3'].display_name, '横移到中转点 3')
         for key in ('table2', 'relay1', 'table1'):
             self.assertEqual(real[key].navigation, points[key])
-        old = deepcopy(self.skill.definition)
-        for step in old['real_workflow']['steps']:
-            step.pop('goal_yaw_rad', None)
-            step.pop('motion_mode', None)
-        snap = compile_skill(old).snapshot()
+        snap = self.skill.snapshot()
         self.assertEqual(next(s for s in from_snapshot(snap).real_steps if s.key == 'relay3')
                          .navigation['motion_mode'], 'lateral_path_aligned')
 

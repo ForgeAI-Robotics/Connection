@@ -9,6 +9,7 @@ from flask_cors import CORS
 from shared.brain_journal import emit as journal_emit, inbound_from_flask
 from contracts.intent import Intent, classify_task
 from brain.api.facade import HttpFacade
+from brain.extensions import ReconcileExtensionRequest, registered_extensions
 from shared.diagnostic_context import diagnostic_context, diagnostic_event, report_exception
 _TASK_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
@@ -339,6 +340,18 @@ def create_app(application, *, facade=None):
         """查看经验库全文。"""
         return jsonify({"success": True, "data": master_agent.get_experiences()}), 200
 
+    def publish_extension(task, task_id):
+        from contracts.tasks import KernelError
+        try:
+            result = application.publish(task, task_id, options={"entry": request.headers.get("X-FQ-Source")})
+        except ValueError as exc:
+            return jsonify({"accepted": False, "requested_task_id": task_id, "error": str(exc)}), 400
+        except ReconcileExtensionRequest as exc:
+            return jsonify({"accepted": None, "requested_task_id": task_id, "error": str(exc)}), 409
+        except KernelError as exc:
+            return jsonify({"accepted": False, "requested_task_id": task_id, "error": str(exc)}), 409
+        return jsonify(result), 200 if result.get("accepted") else 409
+
     @app.route("/publish_task", methods=["POST", "GET"])
     def publish_task():
         """
@@ -359,6 +372,14 @@ def create_app(application, *, facade=None):
             data = request.get_json()
             if not data or "task" not in data:
                 return jsonify({"error": "Invalid request - 'task' field required"}), 400
+            extensions = registered_extensions(application)
+            if isinstance(data["task"], dict) and extensions and extensions.kinds:
+                try:
+                    if set(data) != {"task", "task_id"} or not _validated_task_id(data.get("task_id")):
+                        raise ValueError("结构化任务需要 task 与显式 task_id")
+                except ValueError as exc:
+                    return jsonify({"accepted": False, "error": str(exc)}), 400
+                return publish_extension(data["task"], data["task_id"])
             tasks = data["task"] if isinstance(data["task"], list) else [data["task"]]
             if len(tasks) != 1:
                 return jsonify({"error": "每次只能发布一个顶层任务"}), 400
@@ -377,8 +398,13 @@ def create_app(application, *, facade=None):
                     target = _validated_task_id(data.get('target_task_id'))
                     result = master_agent.control(action, task_id=target)
                     return jsonify(dict(result, status='success', intent='control', action=action)), 200
-                entry = classify_task(task)
                 resume = bool(data.get("resume"))
+                route = extensions.route_text(task) if extensions and not resume else None
+                if route:
+                    if route.task is None:
+                        return jsonify({"accepted": False, "status": "clarify", "error": route.message}), 422
+                    return publish_extension(route.task, task_id or uuid.uuid4().hex)
+                entry = classify_task(task)
                 from brain.config_flags import scheduler_runtime
                 if resume and not scheduler_runtime(master_agent.config) and not master_agent._is_reception_task(task):
                     return jsonify(

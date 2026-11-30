@@ -76,7 +76,8 @@ def create_app(brain_url=None, *, client=None, ops_client=None):
             payload = request.get_json(silent=True) or {}
             if request.path in {'/api/publish_task', '/publish_task'}:
                 payload.setdefault('task_id', uuid.uuid4().hex)
-                payload.setdefault('refresh', True)
+                if not isinstance(payload.get('task'), dict):
+                    payload.setdefault('refresh', True)
             kwargs['json'] = payload
         try:
             response = (ops if request.path == '/api/validate-config' else brain).request(

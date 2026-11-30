@@ -54,6 +54,10 @@ reflection:
   # 候选规则发布目录。不设置时，新任务不绑定规则版本。
   # release_dir: data/releases
 brain:
+  # Optional trusted Python business extensions. Keep empty unless installed.
+  extensions: []
+  # - factory: example_business:create_extension
+  #   settings: {adapter_url: 'http://127.0.0.1:18080'}
   diagnostics:
     # 显式开启后，仅新建真机执行任务通过既有网关发起诊断会话。
     # 复用 reception_real.body_control 的 gateway URL／CA／token，不另配端点。

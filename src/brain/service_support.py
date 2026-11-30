@@ -93,8 +93,10 @@ def control_task(config, action, *, port=None, runtime=None, step_id=None):
             return {"accepted": True, "state": runtime.state, **result}, runtime
         if action == "cancel":
             result = runtime.request_cancel()
+            message = ("已关闭本任务派发，正在等待原动作停止与资源释放证据"
+                       if runtime.state == "cancelling" else "本轮任务已取消，不再执行后续步骤")
             return {**result, "state": runtime.state, "error": None,
-                    "message": "本轮任务已取消，不再执行后续步骤"}, runtime
+                    "message": message}, runtime
         raise Rejected(f"未知控制动作: {action}")
     except (Rejected, IllegalTransition) as exc:
         state = None if runtime is None else runtime.state

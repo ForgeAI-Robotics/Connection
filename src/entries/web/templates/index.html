@@ -93,6 +93,7 @@
                 <button class="btn btn-outline btn-sm" onclick="refreshTaskStatus()">刷新任务进度</button>
                 <button class="btn btn-outline btn-sm" onclick="loadReceptionReport()">本轮总结</button>
             </div>
+            <div id="task-business-launchers" class="btn-row" hidden></div>
         </div>
 
     </div>
@@ -126,6 +127,7 @@
             document.getElementById('copy-task-response').style.display = 'inline-block';
             const lines = [heading];
             if (data.task_id) lines.push('任务：' + data.task_id.slice(0, 8));
+            if (data.requested_task_id) lines.push('请求编号：' + data.requested_task_id);
             if (data.state) lines.push('状态：' + (TASK_LABELS.states[data.state] || data.state));
             const reason = data.blocked_reason || data.error || data.message;
             if (reason) lines.push('说明：' + taskReason(reason));
@@ -155,6 +157,7 @@
             try {
                 await readTaskStatus();
                 document.getElementById('status').innerHTML = '<span><span class="dot ok"></span>大脑在线</span>';
+                if (!businessLaunchersLoaded) loadBusinessLaunchers();
             } catch {
                 document.getElementById('status').innerHTML = '<span><span class="dot err"></span>大脑连接异常</span>';
             }
@@ -163,6 +166,8 @@
         setInterval(checkStatus, 5000);
 
         let taskSubmitting = false, taskControlPending = false, displayedTask = null;
+        let businessLaunchersLoaded = false, businessLaunchersReading = false;
+        let businessButtons = [];
         let taskReceiptId = null;
         let taskNoticeContext = null;
         let taskStatusKnown = false;
@@ -296,6 +301,60 @@
             return task?.state === 'waiting_human' && task.waiting_input === 'finish_teaching';
         }
 
+        async function loadBusinessLaunchers() {
+            if (businessLaunchersReading || businessLaunchersLoaded) return;
+            businessLaunchersReading = true;
+            try {
+                const catalog = await taskJSON('/api/sops');
+                if (!catalog.success || !catalog.packages) return;
+                const container = document.getElementById('task-business-launchers');
+                for (const business of Object.values(catalog.packages)) {
+                    const launcher = business.launcher;
+                    if (!launcher || !business.task_kinds?.includes(launcher.kind)
+                            || typeof launcher.label !== 'string'
+                            || !/^[a-z][a-z0-9_]*$/.test(launcher.field || '')
+                            || ['kind', 'text'].includes(launcher.field)
+                            || !Array.isArray(launcher.choices)) continue;
+                    const select = document.createElement('select');
+                    select.setAttribute('aria-label', launcher.field_label || '任务目标');
+                    const placeholder = document.createElement('option');
+                    placeholder.value = '';
+                    placeholder.textContent = '请选择' + (launcher.field_label || '任务目标');
+                    select.append(placeholder);
+                    for (const choice of launcher.choices) {
+                        if (!choice || typeof choice.value !== 'string' || !choice.value
+                                || typeof choice.label !== 'string') continue;
+                        const option = document.createElement('option');
+                        option.value = choice.value;
+                        option.textContent = choice.label;
+                        select.append(option);
+                    }
+                    if (select.options.length < 2) continue;
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.className = 'btn btn-outline btn-sm';
+                    button.textContent = launcher.label;
+                    button.disabled = true;
+                    button.addEventListener('click', () => {
+                        const option = select.selectedOptions[0];
+                        if (button.disabled || !option?.value) return;
+                        sendTask({structuredTask: {kind: launcher.kind, [launcher.field]: option.value,
+                            text: launcher.label + ' ' + option.textContent}});
+                    });
+                    select.addEventListener('change', updateTaskButtons);
+                    businessButtons.push({button, select});
+                    container.append(select, button);
+                }
+                container.hidden = !businessButtons.length;
+                businessLaunchersLoaded = true;
+                updateTaskButtons();
+            } catch {
+                // Keep the launchers hidden until the catalog can be read.
+            } finally {
+                businessLaunchersReading = false;
+            }
+        }
+
         function updateTaskButtons() {
             const state = displayedTask?.state;
             const active = !!displayedTask?.task_id && !displayedTask.terminal;
@@ -303,6 +362,7 @@
             const teachingFinish = active && isWaitingForTeachingFinish(displayedTask);
             document.getElementById('task-teaching').textContent = teachingFinish ? '结束示教' : '开始示教';
             const canStart = ready && !taskSubmitting && !active && !displayedTask?.blocks_new_motion && !displayedTask?.control_recovery?.blocked;
+            for (const {button, select} of businessButtons) button.disabled = !canStart || !select.value;
             const enabled = {
                 start: canStart,
                 'start-fridge': canStart,
@@ -326,7 +386,8 @@
                     'fridge-test': '直接复用精调、关门和核验；不执行导航、抓取或运送',
                     teaching: teachingFinish ? '归档当前示教任务' : '填写示教次数和流程名称',
                     pause: '暂停整轮流程，并请求停止当前动作', continue: '继续当前环节；未完成则重新下发一次指令',
-                    skip: '放弃当前环节并进入下一步，不记为成功', cancel: displayedTask?.control_recovery?.enabled
+                    skip: '放弃当前环节并进入下一步，不记为成功', cancel: displayedTask?.business_extension
+                        ? '取消本轮任务，等待原动作停止及释放证据' : displayedTask?.control_recovery?.enabled
                         ? '取消本轮任务并请求停止，取消后可重新发布'
                         : '废弃整轮大脑任务；不向导航发送停止指令'};
                 button.title = allowed ? descriptions[name] : (!taskStatusKnown ? '正在确认任务状态' : taskControlPending ? '控制请求处理中' : '当前任务状态不支持此操作');
@@ -336,7 +397,7 @@
         async function sendTask(options) {
             options = options || {};
             const taskInput = document.getElementById('task');
-            const task = (options.task ?? taskInput.value).trim();
+            const task = (options.structuredTask?.text ?? options.task ?? taskInput.value).trim();
             if (!task || taskSubmitting) return;
             taskReceiptId = null;
             taskSubmitting = true;
@@ -347,13 +408,19 @@
             btn.textContent = '发送中...';
             result.style.display = 'block';
             result.textContent = '等待响应...';
+            let extensionRequestId = null;
             try {
-                const intentResp = await fetch('/api/task_intent', {
+                const intent = options.structuredTask ? {intent: 'task', extension_task: options.structuredTask}
+                    : await taskJSON('/api/task_intent', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({task: task})
                 });
-                const intent = await intentResp.json();
+                if (intent.intent === 'clarify') {
+                    result.textContent = intent.message || '请明确一个任务目标。';
+                    return;
+                }
+                const extensionTask = intent.extension_task;
                 const teachingFinish = intent.intent === 'control' && intent.action === 'finish_teaching';
                 if (intent.intent === 'control' && !teachingFinish) {
                     await controlReception(intent.action);
@@ -382,7 +449,7 @@
                     showTaskResponse(st, '当前任务尚未结束，请先处理原任务。');
                     return;
                 }
-                const preflight = teachingFinish ? {warnings: []} : await taskJSON('/api/task_preflight', {
+                const preflight = teachingFinish || extensionTask ? {warnings: []} : await taskJSON('/api/task_preflight', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({task: task})
@@ -392,7 +459,12 @@
                     return;
                 }
                 document.getElementById('task-command-feedback').textContent = (preflight.warnings || []).join('\n');
-                const payload = {task: task};
+                const payload = {task: extensionTask || task};
+                if (extensionTask) {
+                    extensionRequestId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+                        value => value.toString(16).padStart(2, '0')).join('');
+                    payload.task_id = extensionRequestId;
+                }
                 if (teachingFinish) payload.target_task_id = st.task_id;
                 if (preflight.workflow_variant === 'real_from_fridge' ||
                     task.normalize('NFKC') === document.getElementById('task-start-fridge').textContent.normalize('NFKC')) {
@@ -414,13 +486,19 @@
                     if (!window.confirm('导航只在本地模拟，机器人不会自动走到冰箱前。\n请确认机器人已摆好冰箱作业姿态，人员和设备已准备好。\n' + preparationNote + '\n确认现场已就绪并发布任务？')) return;
                     payload.worksite_confirmed = true;
                 }
-                if (options.forceNewTask) payload.force_new_task = true;
+                if (options.forceNewTask && !extensionTask) payload.force_new_task = true;
                 const resp = await fetch('/publish_task', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify(payload)
                 });
                 const data = await resp.json();
+                if (extensionTask && (resp.status >= 500 || data.accepted === null
+                        || (data.accepted === true && data.task_id !== extensionRequestId))) {
+                    showTaskResponse({...data, requested_task_id: extensionRequestId},
+                        '受理结果待确认，请先按原请求编号核对任务。');
+                    return;
+                }
                 showTaskResponse(data, !resp.ok || data.accepted === false || data.status === 'rejected'
                     ? '任务未被接受' : data.status === 'success' || data.accepted === true ? '任务已接收，进度见下方。' : '已收到大脑响应，请查看说明。');
                 if (!resp.ok || data.accepted === false) {
@@ -431,7 +509,12 @@
                     startTaskPolling();
                 }
             } catch (e) {
-                result.textContent = '请求失败: ' + e.message;
+                if (extensionRequestId) {
+                    showTaskResponse({requested_task_id: extensionRequestId, error: e.message},
+                        '受理结果待确认，请先按原请求编号核对任务。');
+                } else {
+                    result.textContent = '请求失败: ' + e.message;
+                }
             } finally {
                 if (taskReceiptId) await refreshTaskStatus();
                 taskSubmitting = false;

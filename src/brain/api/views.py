@@ -11,6 +11,7 @@ from brain.api.media import observation_url
 from brain.storage.tasks import KernelStore
 from brain.kernel.memory import event_window_settings
 from contracts.intent import classify_entry
+from brain.extensions import registered_extensions
 
 
 def register_views(app, application):
@@ -57,7 +58,16 @@ def register_views(app, application):
         task = (request.get_json(silent=True) or {}).get('task')
         if not isinstance(task, str) or not task.strip():
             return jsonify({'error': '缺少有效 task 字段', 'intent': 'chat'}), 400
-        report = classify_entry(task.strip())
+        from contracts.task_control import control_action
+        task = task.strip()
+        extensions = registered_extensions(application)
+        route = extensions.route_text(task) if extensions and not control_action(task) else None
+        if route:
+            if route.task is None:
+                return jsonify({"intent": "clarify", "message": route.message})
+            return jsonify({"intent": "task", "extension_task": route.task, "requires_confirmation": False,
+                            "needs_llm_route": False, "task": task})
+        report = classify_entry(task)
         if report.get('needs_llm_route'):
             try:
                 from contracts.intent import ROUTE_SYSTEM
@@ -172,6 +182,12 @@ def register_views(app, application):
             teaching = load_definition()
             packages['teaching'] = metadata(teaching, 'start')
             variants['teaching'] = (metadata(teaching, 'finish'),)
+            extensions = registered_extensions(application)
+            if extensions:
+                for name, extension in extensions.packages.items():
+                    packages[name] = {**extension.sop, "task_kinds": sorted(extension.kinds)}
+                    if extension.launcher:
+                        packages[name]["launcher"] = extension.launcher
         except Rejected as exc:
             return jsonify({'success': False, 'error': str(exc)}), 422
         return jsonify({'success': True, 'packages': packages, 'variants': variants,

@@ -13,6 +13,9 @@ class PlanningService:
         self.desk_planner = desk_planner
 
     def plan(self, runtime, options):
+        extension = options.get("business_extension")
+        if extension is not None:
+            return extension.plan(runtime.snapshot())
         package = runtime.package_name
         if package == 'teaching':
             from brain.packages.teaching import plan

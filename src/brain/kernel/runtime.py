@@ -28,6 +28,7 @@ from brain.observability.door_progress import door_receipt
 from brain.kernel.runner import Runner
 from brain.kernel.verifier import Verifier
 from shared.task_text import failure_text, phase_labels, scope_manipulation_advice
+from brain.extensions import extension_name, motion_released
 from contracts.vla import NATIVE_OPERATIONS
 from contracts.vla_direct import o6_feedback_fault
 
@@ -190,6 +191,11 @@ def status_from_record(record, *, live_door_receipt=None) -> dict:
                      and spec.get("kind") in {"pick", "place", "verify", *NATIVE_OPERATIONS})
         simulated = simulated or ((record or {}).get('execution_backend') == 'reception_sim_navigation_real'
                                    and spec.get('kind') == 'navigate')
+        simulated = simulated or (bool(extension_name(record))
+                                  and evidence.get("identity_ok") is True
+                                  and evidence.get("time_ok") is True
+                                  and evidence.get("simulated") is True
+                                  and evidence.get("physical_execution") is False)
         done = verdict == "PASS" or marker in {"done", "skipped", "manual_skipped"}
         tasks.append({"order": len(tasks)+1, "robot_name": spec.get("robot_name") or "FQrobot",
                       "display_name": spec.get('display_name') or '',
@@ -284,6 +290,7 @@ def status_from_record(record, *, live_door_receipt=None) -> dict:
     if receipt:
         command_stage = "rejected"
     can_skip = (state in {"running", "verifying", "waiting_human", "recovery_required", "paused"}
+                and not extension_name(record or {})
                 and current.get("kind") not in {None, "local", "verify"}
                 and (record or {}).get("control_request") != "cancel"
                 and (not attempts or attempts[-1].get("verdict") != "PASS"))
@@ -307,7 +314,10 @@ def status_from_record(record, *, live_door_receipt=None) -> dict:
         "all_done": state == "succeeded",
         "failed": state in {"failed", "recovery_required"},
         "has_failures": state in {"failed", "recovery_required"} or bool((record or {}).get("manual_skips")),
-        "blocks_new_motion": bool(state) and not terminal,
+        "blocks_new_motion": bool(state) and (
+            not terminal or (bool(extension_name(record or {})) and not motion_released(record))),
+        **({"business_extension": extension_name(record), "motion_released": motion_released(record)}
+           if extension_name(record or {}) else {}),
         "task_cancellation": deepcopy((record or {}).get("task_cancellation")),
         "can_resume": state in {"paused", "waiting_human", "recovery_required"},
         "pause_requested": (record or {}).get("control_request") == "pause",
@@ -725,6 +735,8 @@ class TaskRuntime:
                 self.planning_done.clear()
             self.record["reflection_enabled"] = reflection_enabled
             self.record.update({key: (origin or {}).get(key) for key in ("entry", "environment_revision")})
+            if (origin or {}).get("business_extension"):
+                self.record["business_extension"] = origin["business_extension"]
             bound = self.release_reader(self.config, self.package_name)
             self.record["release_id"] = bound["version_id"]
             self.record["release_rules"] = bound["rules"]
@@ -917,11 +929,15 @@ class TaskRuntime:
         """Finish an already requested task cancellation locally after an upgrade."""
         with self._exclusive():
             self._reload_locked()
+            if extension_name(self.record):
+                return  # Resolve with the frozen port only on explicit control.
             if self.record.get("control_request") == "cancel" and self.state in NON_TERMINAL_STATES:
                 self._clear_cancel_locked()
                 self._save("task_cancelled")
 
     def request_cancel(self):
+        if extension_name(self.record):
+            return self._cancel_extension()
         with self._exclusive():
             self._reload_locked()
             if self.state == "cancelled":
@@ -933,6 +949,80 @@ class TaskRuntime:
             self._save("task_cancelled")
             return {"accepted": True, "completed": True, "command_id": command_id,
                     "scope": "task_only"}
+
+    def _cancel_extension(self):
+        """Fence dispatch and reconcile the original physical command."""
+        with self._exclusive():
+            self._reload_locked()
+            extension = getattr(self.policy, "extension", None)
+            if extension is None or extension.name != extension_name(self.record):
+                raise Rejected("取消前须加载原任务的扩展合同")
+            if self.state == "cancelled":
+                return {"accepted": True, "completed": True, **self.record["task_cancellation"]}
+            if self.state not in NON_TERMINAL_STATES:
+                raise IllegalTransition("终态不能再取消")
+            task_id = self.record["task_id"]
+            command_id = self.record.get("open_command_id") or extension.pending_command(deepcopy(self.record))
+            step = self._step_of_command(command_id) if command_id else None
+            attempt = self._latest(step.step_id) if step else None
+            if command_id and (not attempt or attempt["command_id"] != command_id):
+                raise Rejected("原命令与尝试记录不符")
+            request = deepcopy(attempt["request"]) if attempt else None
+            previous = self.record.get("task_cancellation") or {}
+            intent = dict(scope="extension_and_task",
+                          at=previous.get("at") or datetime.now().astimezone().isoformat(),
+                          previous_state=previous.get("previous_state") or self.state,
+                          abandoned_command_id=command_id)
+            self.record.update(dispatch_closed=True, control_request="cancel", task_cancellation=intent,
+                               pending_progress=None, requery_hold=False)
+            if not command_id:
+                self.record.update(state="cancelled", command_unknown=False, resources_cleared=True,
+                                   blocked_reason="")
+                self._save("task_cancelled")
+                return {"accepted": True, "completed": True, **intent}
+            self.record.update(state="cancelling", open_command_id=command_id, command_unknown=True,
+                               resources_cleared=False, stopped_confirmed=False, blocked_reason="stop_unconfirmed")
+            self._save("extension_cancel_intent")
+
+        cancel_error = None
+        try:
+            self.port.cancel(command_id, request)
+        except Exception as exc:
+            cancel_error = str(exc)
+        try:
+            bounded = dict(request, deadline_sec=min(3., float(request["deadline_sec"])))
+            observed = self.port.wait_completion(command_id, bounded)
+        except Exception as exc:
+            observed = {"error": str(exc)}
+        observed = observed if isinstance(observed, dict) else {}
+        evidence = observed.get("evidence")
+        valid = (observed.get("command_id") == command_id and not observed.get("timed_out")
+                 and isinstance(evidence, dict) and evidence.get("identity_ok") is True
+                 and evidence.get("time_ok") is True)
+        known = valid and observed.get("terminal") in {"succeeded", "failed", "cancelled"}
+        fenced = valid and evidence.get("never_dispatched") is True and observed.get("started") is False
+        stopped = known and observed.get("stopped") is True
+        released = stopped and observed.get("resources_released") is True
+        complete = released or fenced
+        with self._exclusive():
+            self._reload_locked()
+            current = self._latest(step.step_id) or {}
+            if (self.record["task_id"] != task_id or self.state != "cancelling"
+                    or self.record.get("open_command_id") != command_id
+                    or current.get("attempt_id") != attempt["attempt_id"]):
+                raise Rejected("取消目标已变化，未采纳迟到的停止回执")
+            current["cancel_query"] = deepcopy(observed)
+            if cancel_error:
+                current["cancel_error"] = cancel_error
+            intent = self.record["task_cancellation"]
+            intent.update(remote_command_unknown=not (known or fenced), remote_stopped_confirmed=stopped,
+                          remote_resources_cleared=released, never_dispatched=fenced)
+            self.record.update(command_unknown=not (known or fenced), stopped_confirmed=stopped,
+                               resources_cleared=complete)
+            if complete:
+                self.record.update(state="cancelled", open_command_id=None, blocked_reason="")
+            self._save("task_cancelled" if complete else "extension_stop_pending")
+            return {"accepted": True, "completed": complete, "command_id": command_id, **intent}
 
     def settle_cancel(self):
         # Compatibility for older callers: cancellation never queries the executor.
@@ -1438,6 +1528,19 @@ class TaskRuntime:
                 return {'original_command': command_id, 'verification_pending': True}
             self.human_continue()
             return {'resumed': True}
+        extension = getattr(self.policy, "extension", None)
+        if (extension and state == "recovery_required" and not command_id and step and attempt
+                and attempt.get("submitted") and step.kind in extension.observation_skills):
+            contract = self._contract(step, attempt["attempt_id"], "", request)
+            progress = self.runner.execute(contract, self.port, requery=True)
+            with self._exclusive():
+                self._reload_locked()
+                if self.state != state or self.record["revision"] != snapshot["revision"]:
+                    raise Rejected("任务状态已变化，未采用迟到的观察")
+                self.record.update(dispatch_closed=False, control_request="", requery_hold=False)
+                self.apply("continue_retry")
+                self._consume_submit(step, progress)
+                return {"observation_requeried": True, "step_id": step.step_id, "attempt_id": attempt["attempt_id"]}
         if not command_id:
             if state == 'paused':
                 self.resume_paused()
@@ -1466,13 +1569,17 @@ class TaskRuntime:
                     or self.record['revision'] != snapshot['revision'] or self.state != snapshot['state']
                     or self.record.get('open_command_id') != command_id):
                 raise Rejected('任务状态已变化，未重新下发，请刷新后重试')
-            if (result.get('command_id') != command_id or result.get('timed_out')
-                    or (retry_boundary is None and (result.get('stopped') is not True
-                                                   or result.get('resources_released') is not True))):
-                raise Rejected('原动作停止或资源释放尚未确认，未重新下发')
             evidence = result.get('evidence') or {}
+            fenced = (extension and evidence.get("never_dispatched") is True and result.get("started") is False
+                      and evidence.get("identity_ok") is True and evidence.get("time_ok") is True)
+            if (result.get('command_id') != command_id or result.get('timed_out')
+                    or (retry_boundary is None and not fenced and (result.get('stopped') is not True
+                                                                  or result.get('resources_released') is not True))):
+                raise Rejected('原动作停止或资源释放尚未确认，未重新下发')
             if evidence.get('identity_ok') is False or evidence.get('time_ok') is False:
                 raise Rejected('原动作回执身份或时间无效，未重新下发')
+            if extension and (evidence.get("identity_ok") is not True or evidence.get("time_ok") is not True):
+                raise Rejected("原动作缺少可核对的身份或时间，未重新下发")
             terminal = result.get('terminal')
             if terminal not in {'succeeded', 'failed', 'cancelled'} and result.get('started') is not False:
                 raise Rejected('原动作效果仍不明确，未重新下发')
@@ -1933,7 +2040,8 @@ class TaskRuntime:
         self._set(nxt)
 
     def _reject_if_blocked(self, action: str):
-        if self.state in NON_TERMINAL_STATES or self.record.get("command_unknown"):
+        if (self.state in NON_TERMINAL_STATES or self.record.get("command_unknown")
+                or (extension_name(self.record) and not motion_released(self.record))):
             raise Rejected(f"{action}：任务未结束或资源未核清")
 
     def _set(self, state: str):
@@ -2083,6 +2191,9 @@ class TaskRuntime:
         if step.parameters:
             request['parameters'] = deepcopy(step.parameters)
         attempt_id = f"{step.step_id}-a{number}"
+        extension = getattr(self.policy, "extension", None)
+        if extension:
+            request["parameters"] = extension.bind_parameters(deepcopy(self.record), step, attempt_id)
         previous = attempts[-1] if attempts else None
         contract = self._contract(step, attempt_id, command_id, request)
         record = AttemptRecord(
@@ -2225,9 +2336,12 @@ class TaskRuntime:
     def _consume_submit(self, step, progress: ProgressEvent):
         if self.state != "running" or self.record.get("dispatch_closed"):
             return
-        if progress.step_id != step.step_id or not _same_command(
+        attempt = self._latest(step.step_id) or {}
+        if (progress.step_id != step.step_id or (extension_name(self.record) and
+                (progress.task_id != self.record["task_id"] or progress.attempt_id != attempt.get("attempt_id")))
+                or not _same_command(
             progress.command_id, self.record.get("open_command_id"),
-        ):
+        )):
             self.record["blocked_reason"] = "progress_step_mismatch"
             self._save("progress_ignored")
             return
@@ -2394,6 +2508,11 @@ class TaskRuntime:
             deepcopy(attempt["request"]),
         )
         verdict = self.verifier.judge(contract, progress)
+        extension = getattr(self.policy, "extension", None)
+        if verdict == "PASS" and extension and (
+                progress.evidence.get("effect") != contract.evidence
+                or not extension.validate_effect(contract, progress.evidence)):
+            verdict = "UNKNOWN"
         attempt["verdict"] = verdict
         attempt["outcome"] = progress.terminal or ("timeout" if progress.timed_out else "unknown")
         attempt["evidence_ref"] = evidence_filename(attempt["attempt_id"])
@@ -2401,6 +2520,21 @@ class TaskRuntime:
         image = (progress.evidence or {}).get("image")
         if isinstance(image, (bytes, bytearray)):
             self.store.save_image(attempt["evidence_ref"], bytes(image))
+        evidence = progress.evidence
+        if (extension and extension.may_omit_unstarted and not next_step_id
+                and verdict == "FAIL" and progress.terminal == "failed" and not progress.timed_out
+                and progress.started is False and progress.publisher_stopped is True and safe_idle is True
+                and evidence.get("identity_ok") is True and evidence.get("time_ok") is True
+                and evidence.get("resources_released") is True
+                and (evidence.get("never_dispatched") is True or evidence.get("rejected_before_actuation") is True)
+                and extension.may_omit_unstarted(step)):
+            self._mark(step, "skipped")
+            self.record.update(open_command_id=None, command_unknown=False, resources_cleared=True,
+                               safe_idle=True, stopped_confirmed=True, blocked_reason="", breakpoint_phase="")
+            self.apply("pass_final", safe_idle=True)
+            self._finish_cursor()
+            self._save("task_succeeded")
+            return
         if verdict != "PASS":
             self.record["breakpoint_phase"] = step.step_id
             self.record["blocked_reason"] = verdict.lower()

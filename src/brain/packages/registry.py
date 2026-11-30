@@ -77,17 +77,24 @@ def phases_for(name: str):
 
 
 class PackagePolicy:
+    def __init__(self, extension=None):
+        self.extension = extension
+
     def recovery_mode(self, name):
         # New SOPs opt in here; no model may invent a recovery policy.
         return {"generic": "reorder_remaining", "reception": "preserve_order"}.get(name, "disabled")
 
     def phases(self, name):
+        if self.extension and name == self.extension.name:
+            return []
         return [] if name in {"generic", "desk", "teaching"} else phases_for(name)
 
     def enabled(self, step, config):
         return not step.optional or reception.inspection_enabled(config)
 
     def physical(self, kind):
+        if self.extension:
+            return kind in self.extension.physical_skills
         # Session steps belong to this SOP, not the general action / learning catalog.
         if kind in {'teaching_start', 'teaching_finish'}:
             return False

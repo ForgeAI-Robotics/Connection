@@ -2,7 +2,7 @@
 from copy import deepcopy
 
 
-def create_runtime(config, port, *, package="reception"):
+def create_runtime(config, port, *, package="reception", extension=None):
     from brain.kernel.runtime import TaskRuntime
     from brain.packages.registry import PackagePolicy
     from brain.storage.releases import bound_release
@@ -10,7 +10,7 @@ def create_runtime(config, port, *, package="reception"):
     from brain.service_support import runtime_dir
     runtime = TaskRuntime(KernelStore(runtime_dir(config)), port,
                           config=deepcopy(config), package=package,
-                          policy=PackagePolicy(), release_reader=bound_release)
+                          policy=PackagePolicy(extension), release_reader=bound_release)
     runtime.reconcile_submission_rejection()
     runtime.reconcile_cancel_intent()
     # Restore execution receipts, not physical actions. Only ports with this capability opt in.
@@ -32,6 +32,7 @@ def create_service(config, *, model=None, port_factory=None, inputs=None,
     from brain.adapters.planning_inputs import PlanningInputs
     from brain.adapters.ports import build_port
     from brain.reasoning import TaskReasoner
+    from brain.extensions import Extensions
     from shared.paths import workspace_root
 
     config = deepcopy(config)
@@ -60,7 +61,7 @@ def create_service(config, *, model=None, port_factory=None, inputs=None,
     planning = PlanningService(config, planner, inputs or PlanningInputs(config, transport=transport),
                                experiences, desk_planner=desk_planner)
     service = BrainService(config, planning, port_factory or make_port, reflection=reflection,
-                           reasoner=TaskReasoner(model, config))
+                           reasoner=TaskReasoner(model, config), extensions=Extensions.load(config))
     service.experiences = experiences
     service.transports = transports
     return service

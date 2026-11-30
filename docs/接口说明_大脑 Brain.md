@@ -879,6 +879,22 @@ VLA 在创建命令前返回的 HTTP 409／HOLDING_STATE_CONFLICT 归为明确�
 
 `handoff_observation` 可包含共用可选合同 `fq/control-receipt/v1` 的核验结果。凭证缺失、有效或无效时的处理统一见本文第 8.3 节。详细启动、端点和真机差异见[模拟真机接口说明](接口说明_模拟真机.md)。
 
+## 外置业务扩展
+
+在现有 `config/brain.yaml` 的 `brain.extensions` 中显式登记已安装在 Brain Python 导入路径上的可信工厂。每项包含 `factory: module:callable` 和可选的 `settings` 映射。工厂返回 `brain.extensions.BusinessExtension`，声明业务名、后端名、结构化任务类型、SOP、步骤能力、计划、回执校验和绑定冻结目标的执行端口。启动校验拒绝重复声明。默认列表为空。
+
+`GET /api/sops` 在原业务目录中返回已加载扩展及其 `task_kinds`。加载仅证明注册，现场目标在新任务预检时探测。已登记扩展通过同一 `POST /publish_task` 接收如下结构，原字符串入口与原字段沿用既有合同。
+
+```json
+{"task_id":"operator-supplied-id","task":{"kind":"example.visit.v1","text":"业务原文"}}
+```
+
+同一任务由原 Brain Runtime 持有。结构化任务必须显式提供 `task_id`，查询、暂停、继续和取消使用原接口及原任务身份。重复提交相同的当前请求只读回执，冲突或历史编号须按原账本查询。扩展步骤不可人工跳过。取消先关闭后续派发，按原命令取得释放或确定未派发的回执后才结束；停止不明时保留 `cancelling`，继续阻止新任务。重启按账本冻结的后端、SOP 和命令恢复。原扩展缺失或版本变化时需先恢复原扩展。
+
+扩展可在目录声明 `launcher`，字段为按钮 `label`、已登记的任务 `kind`、目标 `field`、`field_label` 和 `choices`。选项由 `value` 和 `label` 组成。正式任务网页根据目录展示可选按钮，选定目标后用原发布接口提交结构化任务。原任务未释放资源时禁用新任务按钮。
+
+扩展可提供文本解析函数 `resolve_text`。无匹配时沿用原任务入口，明确匹配时 `/api/task_intent` 返回可提交的 `extension_task`，存在歧义时返回 `intent: clarify`。已识别的语音文本仍经原发布接口进入同一规则。多业务匹配或缺少目标时要求明确指令，保留控制指令原路径。麦克风采集和上游固定触发词另由各入口配置。
+
 ## 语音文本入口（2026-09-29）
 
 `python -m entries.voice` 默认监听 `:8890`，通过当前网络配置解析大脑地址，可由 `MASTER_URL` 显式覆盖。它不采集音频，也不筛选文字。

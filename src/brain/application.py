@@ -10,6 +10,7 @@ import uuid
 from concurrent.futures import TimeoutError
 from contracts.tasks import Rejected
 from brain.workers import RuntimeOwner, WorkerPool, CooperativePort
+from brain.extensions import extension_name
 from brain.learning.worker import ReflectionWorker
 from brain.service_support import runtime_dir
 from brain.storage.tasks import load_existing
@@ -65,8 +66,7 @@ class BrainApplication:
         factory = service.port_factory
         runtime_factory = service.runtime_factory
 
-        def port_factory(backend):
-            port = factory(backend)
+        def cooperative(port):
             underlying = getattr(port, 'port', port)
             if hasattr(underlying, 'executor'):
                 underlying.executor = self.io
@@ -78,7 +78,10 @@ class BrainApplication:
             result.event_sink = self._event
             return result
 
-        service.port_factory = port_factory
+        service.port_factory = lambda backend: cooperative(factory(backend))
+        service.wrap_extension_port = cooperative
+        service.discover_extension_target = lambda extension: self.owner.wait(
+            self.io.submit(extension.discover_target))
         service.runtime_factory = runtime
         service.plan_call = lambda rt, options: self.owner.wait(
             self._submit_runtime(self.planner, service.planning.plan, rt, options))
@@ -246,24 +249,30 @@ class BrainApplication:
                 self._schedule_advice(pending_runtime)
 
     def _event(self, event, record):
+        if event == "extension_cancel_intent":
+            self.owner.interrupt_waits()
+            abandon = getattr(getattr(self.service.runtime, "port", None), "abandon_waits", None)
+            if callable(abandon):
+                abandon()
         if event == 'task_cancelled':
             self._advice_pending = None
             self.owner.interrupt_waits()
-            for port in self._execution_ports:
-                abandon = getattr(port, 'abandon_waits', None)
-                if callable(abandon):
-                    abandon()
-            self._execution_ports.clear()
-            # All cancellation paths (including confirmed advice) emit this
-            # Runtime event after the cancelled record is durable.
-            if self.body_control is not None:
-                try:
-                    self.body_control.cancel_task(record['task_id'])
-                except Exception as exc:
-                    emit('control_cleanup_unconfirmed', record, error=str(exc))
+            if not extension_name(record):
+                for port in self._execution_ports:
+                    abandon = getattr(port, 'abandon_waits', None)
+                    if callable(abandon):
+                        abandon()
+                self._execution_ports.clear()
+                # All legacy cancellation paths emit this event after the record is durable.
+                if self.body_control is not None:
+                    try:
+                        self.body_control.cancel_task(record['task_id'])
+                    except Exception as exc:
+                        emit('control_cleanup_unconfirmed', record, error=str(exc))
         emit(event, record)
         self._diagnostic_call('event', event, record)
-        if record.get('package') != 'teaching' and (self.config.get("brain") or {}).get("capture_timeline", True):
+        if (record.get('package') != 'teaching' and not extension_name(record)
+                and (self.config.get("brain") or {}).get("capture_timeline", True)):
             self.media.event(event, record)
 
     def start(self):
@@ -333,7 +342,8 @@ class BrainApplication:
             runtime = self.service.runtime
             if not result.get('no_op') and runtime and runtime.state in {'succeeded', 'failed', 'cancelled', 'recovery_required'}:
                 self.learning.enqueue(runtime.record)
-            if action == 'cancel' and result.get('accepted') and self.body_control is not None:
+            if (action == 'cancel' and result.get('accepted') and self.body_control is not None
+                    and result.get("scope") != "extension_and_task"):
                 result['control_recovery'] = self.body_control.cancel_task(result.get('task_id'))
                 result['message'] = ('整轮任务已取消；执行端停止与接收源全关分别记录，历史取消不阻止新任务'
                     if getattr(self.body_control, 'mode', '') == 'source_gate' else
