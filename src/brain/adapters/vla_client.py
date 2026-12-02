@@ -100,10 +100,17 @@ class VlaClient:
             task_id=payload.get("task_id"),
             **summarize_vla_request(payload),
         )
+        path = "/v1/vla/tasks"
+        if payload.get("start_position") == "operator_placed":
+            path += "/open-from-fridge"
+        elif payload.get("align_before_place") is True:
+            path += "/place-aligned"
+        elif payload.get("hands_only") is True:
+            path += "/grasp-hands"
         try:
             body = self.http.request_json(
                 "POST",
-                "/v1/vla/tasks/open-from-fridge" if payload.get("start_position") == "operator_placed" else "/v1/vla/tasks",
+                path,
                 payload,
                 accepted_statuses=(200, 202),
             )[0]

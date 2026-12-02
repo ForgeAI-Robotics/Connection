@@ -22,7 +22,8 @@ class FridgeDefinitionTests(unittest.TestCase):
         steps = self.skill.phases(real=True)
         actions = [s for s in steps if s.kind not in {'local', 'verify'}]
         self.assertEqual([s.kind for s in actions],
-                         ['navigate', 'open_fridge', 'grasp_cola', 'close_fridge'] + ['navigate'] * 4 + ['place_cola'])
+                         ['navigate', 'open_fridge', 'grasp_cola', 'close_fridge', 'navigate',
+                          'navigate', 'align_station', 'navigate', 'navigate', 'place_cola'])
         self.assertEqual([s.key for s in actions if s.kind == 'navigate'],
                          ['table2','relay1','relay2','relay3','table1'])
         self.assertEqual(actions[0].navigation, self.skill.navigation_points['table2'])
@@ -43,17 +44,24 @@ class FridgeDefinitionTests(unittest.TestCase):
     def test_real_door_aligns_at_relay2_then_moves_laterally(self):
         points = self.skill.navigation_points
         real = {s.key: s for s in self.skill.phases(real=True) if s.kind == 'navigate'}
-        left, right = (PackagePolicy().request(real[key], 'task', 'command', lambda _: '')['body']
-                       for key in ('relay2', 'relay3'))
+        left, right, table = (PackagePolicy().request(real[key], 'task', 'command', lambda _: '')['body']
+                              for key in ('relay2', 'relay3', 'table1'))
         self.assertEqual(left['goal_xyt'], points['relay2']['goal_xyt'])
-        self.assertTrue(left['require_final_orientation'])
+        self.assertFalse(left['require_final_orientation'])
         self.assertEqual(right['goal_xyt'], points['relay3']['goal_xyt'])
         self.assertEqual(right['motion_mode'], 'lateral_path_aligned')
         self.assertEqual(right['route_phase'], 'door_lateral_exit')
         self.assertTrue(right['require_final_orientation'])
         self.assertEqual(real['relay3'].display_name, '横移到中转点 3')
-        for key in ('table2', 'relay1', 'table1'):
+        self.assertFalse(table['require_final_orientation'])
+        self.assertEqual(real['relay3'].handoff_before, 'to_nav')
+        for key in ('table2', 'relay1'):
             self.assertEqual(real[key].navigation, points[key])
+        simulated = self.skill.phases(real=True, delivery_alignment=False)
+        self.assertNotIn('align_station', [s.kind for s in simulated])
+        self.assertTrue(all(s.navigation.get('require_final_orientation', True)
+                            for s in simulated if s.kind == 'navigate'))
+        self.assertNotIn('align_before_place', next(s.parameters for s in simulated if s.kind == 'place_cola'))
         snap = self.skill.snapshot()
         self.assertEqual(next(s for s in from_snapshot(snap).real_steps if s.key == 'relay3')
                          .navigation['motion_mode'], 'lateral_path_aligned')
@@ -92,6 +100,12 @@ class FridgeDefinitionTests(unittest.TestCase):
         frozen = compile_skill(historical).snapshot()
         self.assertEqual([s.kind for s in from_snapshot(frozen).real_steps if s.kind not in {'local','verify'}],
                          ['navigate','open_fridge','grasp_cola'])
+        historical = deepcopy(self.skill.definition)
+        historical['real_workflow']['sop']['version'] = '4'
+        historical['real_workflow']['steps'] = [s for s in historical['real_workflow']['steps']
+                                                if s['action'] != 'align_station']
+        self.assertEqual(compile_skill(historical).real_steps,
+                         self.skill.phases(real=True, delivery_alignment=False))
 
 
 class FridgeReceptionTests(unittest.TestCase):

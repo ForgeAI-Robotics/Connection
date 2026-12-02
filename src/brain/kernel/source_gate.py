@@ -113,6 +113,15 @@ class SourceGateControl:
                     or selection.get('workflow_variant') != 'real_from_fridge'
                     or not selection.get('worksite_confirmation')):
                 raise ControlError('NOT_SCHEDULED', '现场摆放开门仅适用于已确认站位的冰箱点版')
+        if 'hands_only' in body:
+            selection = record.get('selection') or {}
+            if (request.get('skill') != 'grasp_cola' or record.get('execution_backend') != 'reception_real'
+                    or selection.get('workflow_variant') != 'real_from_relay2'
+                    or not selection.get('worksite_confirmation')):
+                raise ControlError('NOT_SCHEDULED', '双手握持仅适用于已确认现场的中转点 2 版')
+        if ('operator_holding' in body
+                and (record.get('selection') or {}).get('workflow_variant') != 'real_from_relay2'):
+            raise ControlError('NOT_SCHEDULED', '人工持物确认仅用于中转点 2 联调')
         nav = request.get('skill') == 'navigate'
         if not nav and request.get('skill') not in NATIVE_OPERATIONS:
             raise ControlError('UNSUPPORTED_CONTROL_SKILL', '只支持导航、开门和抓可乐')
@@ -288,7 +297,8 @@ class SourceGateControl:
             # Historical cancellation outcomes are evidence, not admission gates.
             # The current receiver decides whether the new selection is applied;
             # NAV decides whether it can accept this new business command.
-            selected = self._select(source, ('nav:' if source == 'navigation' else 'vla:') + key)
+            selected = None if wire.get('hands_only') is True else self._select(
+                source, ('nav:' if source == 'navigation' else 'vla:') + key)
             with self.store.writer():
                 self._eligible(request)  # Cancellation during GET/PUT cannot dispatch a late goal.
                 self._update(lambda g: g['commands'].__setitem__(key,
@@ -382,7 +392,7 @@ class SourceGateControl:
             for row in self._read()['commands'].values():
                 if row['request']['body']['task_id'] != task_id:
                     continue
-                if row.get('submitted'):
+                if row.get('submitted') and (row.get('wire_body') or {}).get('hands_only') is not True:
                     selection = row.get('selection')
                     receiver_ids.append(selection.get('receiver_instance_id') if isinstance(selection, dict) else None)
                 direct = row['request']['skill'] in NATIVE_OPERATIONS
@@ -410,6 +420,7 @@ class SourceGateControl:
                     stopped = False
                     source_stops[source] = False
             closed = False
+            body_selection_required = True
             try:
                 # Also cover a selected source whose business POST was prevented
                 # by cancellation. Never derive an old cleanup's target from a
@@ -423,15 +434,19 @@ class SourceGateControl:
                 receiver_ids.extend(op['request'].get('receiver_instance_id')
                     for key, op in self._read()['operations'].items() if key in selection_keys
                     and op['request'].get('source') in {'navigation', 'vla'})
-                if (not receiver_ids or any(not isinstance(v, str) or not v for v in receiver_ids)
+                body_selection_required = (bool(receiver_ids)
+                    or (record.get('selection') or {}).get('workflow_variant') != 'real_from_relay2')
+                if body_selection_required and (not receiver_ids or any(not isinstance(v, str) or not v for v in receiver_ids)
                         or len(set(receiver_ids)) != 1):
                     raise ControlError('SOURCE_GATE_RECEIVER_UNKNOWN',
                                        '原任务接收实例缺失或不唯一，取消收尾不关源')
-                self._select('none', 'cancel:' + task_id, expected_receiver_instance_id=receiver_ids[0])
-                closed = True
+                if body_selection_required:
+                    self._select('none', 'cancel:' + task_id, expected_receiver_instance_id=receiver_ids[0])
+                    closed = True
             except (HttpContractError, ControlError) as exc:
                 errors.append(str(exc))
-            self._update(lambda g: g['tasks'][task_id].update(completed=closed and stopped,
+            complete = (closed or not body_selection_required) and stopped
+            self._update(lambda g: g['tasks'][task_id].update(completed=complete,
                 gate_closed=closed, navigation_stopped=source_stops.get('navigation'),
                 vla_stopped=source_stops.get('vla'),
                 navigation_not_submitted='navigation' not in seen_sources,
@@ -439,8 +454,8 @@ class SourceGateControl:
                 error='；'.join(errors) or ('' if stopped else '原执行命令停止结果未确认')))
             _diagnose('cleanup_observed', gate_closed=closed, source_stop_observations=source_stops,
                       sources_seen=sorted(seen_sources), error='；'.join(errors) or None,
-                      state='completed' if closed and stopped else 'unconfirmed',
-                      level='INFO' if closed and stopped else 'WARNING')
+                      state='completed' if complete else 'unconfirmed',
+                      level='INFO' if complete else 'WARNING')
 
     def request_cleanup(self, task_id, expected_lease_id, *, new_exit_check=False):
         if expected_lease_id != task_id or task_id not in self._read()['tasks']:

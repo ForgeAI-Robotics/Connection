@@ -23,6 +23,7 @@ CATALOG = (
     SkillEntry('close_fridge', '抓取核验后精调站位并关冰箱，核验门关闭及双臂回位', 'VlaClient.submit_task', 'door_closed'),
     SkillEntry('close_fridge_test', '独立复用现有精调和关冰箱流程并核验', 'VlaClient.submit_task', 'door_closed'),
     SkillEntry('place_cola', '确认到达 1 号桌后放可乐并核验', 'VlaClient.submit_task', 'object_at_target'),
+    SkillEntry('align_station', '运送可乐时精调中转点 2 站位', 'VlaClient.submit_task', 'station_aligned'),
     SkillEntry(
         "navigate",
         "通用任务或 SOP 沿已登记导航合同移动",

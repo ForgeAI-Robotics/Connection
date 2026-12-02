@@ -55,12 +55,19 @@ class PlanningService:
                         or not selected.get('worksite_confirmation')):
                     raise Rejected('冰箱点版需要匹配的真机流程和本次现场确认')
                 return Plan(skill.phases_from_fridge(), sop['description'])
+            if selected.get('workflow_variant') == 'real_from_relay2':
+                if (runtime.record['execution_backend'] != 'reception_real' or not skill.real_sop
+                        or (sop.get('id'), sop.get('version')) !=
+                           (skill.real_sop['id'] + '.from_relay2', skill.real_sop['version'])
+                        or not selected.get('worksite_confirmation')):
+                    raise Rejected('中转点 2 版需要匹配的真机流程和本次现场确认')
+                return Plan(skill.phases_from_relay2(), sop['description'])
             if selected.get('workflow_variant') == 'real_sim_navigation':
                 if (runtime.record['execution_backend'] != 'reception_sim_navigation_real' or not skill.real_sop
                         or (sop.get('id'), sop.get('version')) !=
                            (skill.real_sop['id']+'.sim_navigation', skill.real_sop['version'])):
                     raise Rejected('模拟导航分支与任务快照或执行后端不一致')
-                steps = skill.phases(real=True)
+                steps = skill.phases(real=True, delivery_alignment=False)
                 if steps[-2].kind == 'place_cola':
                     steps = (*steps[:-3], replace(steps[-3], requires_safe_idle=True))
                 return Plan(steps, '导航仅本地模拟；操控在冰箱作业点真实执行。')
@@ -69,12 +76,15 @@ class PlanningService:
                         or (sop.get('id'), sop.get('version')) !=
                            (skill.real_sop['id'] + '.sim_manipulation', skill.real_sop['version'])):
                     raise Rejected('模拟操控分支与任务快照或执行后端不一致')
-                return Plan(skill.phases(real=True), '同一真机接待流程；导航真实，开门、抓取及操控效果核验为本地模拟。')
+                return Plan(skill.phases(real=True, delivery_alignment=False),
+                            '导航真实，开门、抓取及操控效果核验为本地模拟。')
             if selected.get('workflow_variant') == 'real':
                 if (runtime.record['execution_backend'] != 'reception_real' or not skill.real_sop
                         or (sop.get('id'), sop.get('version')) != (skill.real_sop['id'], skill.real_sop['version'])):
                     raise Rejected('真机接待流程与任务快照或执行后端不一致')
-                return Plan(skill.phases(real=True), skill.real_sop['description'])
+                from brain.adapters.source_gate import source_gate_enabled
+                return Plan(skill.phases(real=True, delivery_alignment=source_gate_enabled(self.config)),
+                            skill.real_sop['description'])
             if (runtime.record['execution_backend'] == 'reception_real' and skill.real_steps
                     and sop.get('id') == skill.sop['id']):
                 raise Rejected('接待选择时的执行环境已变化，请重新选择当前真机 SOP')

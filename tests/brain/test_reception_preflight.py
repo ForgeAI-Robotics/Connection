@@ -92,6 +92,7 @@ class ReceptionPreflightTests(unittest.TestCase):
         client = Mock()
         client.status.return_value = dict(interface_online=True, contract_version=self.contract['contract_version'])
         contract = self.real_contract()
+        contract['goal_admission'] = {'strategy': 'independent_map_goal', 'route_metadata_required': True}
         legs = contract['legs']
         legs.pop(0)
         client.http.request_json.return_value = ({'agent_navigation_contract': contract}, 200, {})

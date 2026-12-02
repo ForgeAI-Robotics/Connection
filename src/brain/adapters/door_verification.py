@@ -17,6 +17,7 @@ from brain.adapters.http_client import HttpClient
 from shared.vision_options import api_key, generation_options
 from brain.adapters.vla_camera import VlaCameraClient, timestamp
 from brain.storage.files import write_json
+from contracts.vla import VISUAL_HANDS_GRASP_CONTRACT
 
 SCHEMA = 'fq/brain-door-verification/v2'
 PROMPT_REVISION = 'fq/brain-door-prompt/head-v4'
@@ -181,6 +182,7 @@ class DoorObserver:
     def sample(self, context):
         operation = context.get('operation','open_fridge')
         grasp = operation == 'grasp_cola'
+        hands_only = context.get('hands_only') is True
         close = operation in {'close_fridge', 'close_fridge_test'}
         views = ('left_wrist','right_wrist') if grasp else ('ego_view',)
         field, valid_arm = 'arm_return', arm_return_pass
@@ -199,11 +201,12 @@ class DoorObserver:
         result = dict(schema=schema, status='unknown', vlm_calls=0)
         try:
             frames = [self._frame(context, view) for view in views]
-            arm = frames[-1][0].get(field)
-            result[field] = deepcopy(arm)
-            if (not valid_arm(arm) or any(not valid_arm(f[0].get(field))
-                    or f[0][field]['event_id'] != arm['event_id'] for f in frames)):
-                return dict(result, reason='waiting_for_measured_arm_return')
+            if not hands_only:
+                arm = frames[-1][0].get(field)
+                result[field] = deepcopy(arm)
+                if (not valid_arm(arm) or any(not valid_arm(f[0].get(field))
+                        or f[0][field]['event_id'] != arm['event_id'] for f in frames)):
+                    return dict(result, reason='waiting_for_measured_arm_return')
             if any(self._identity(f[0]) != self._identity(frames[0][0]) for f in frames):
                 raise ValueError('camera execution identity changed')
             captures = [timestamp(f[0]['captured_at']) for f in frames]
@@ -219,7 +222,8 @@ class DoorObserver:
             fresh_age = (datetime.now(timezone.utc) - max(captures)).total_seconds()
             current = all(self._identity(new[0]) == self._identity(old[0])
                           and timestamp(new[0]['captured_at']) > timestamp(old[0]['captured_at'])
-                          and valid_arm(new[0].get(field)) and new[0][field]['event_id'] == arm['event_id']
+                          and (hands_only or (valid_arm(new[0].get(field))
+                                              and new[0][field]['event_id'] == arm['event_id']))
                           for old,new in zip(frames,latest))
             passed = (semantic_pass(answer, self.options['min_confidence'], operation) and current
                       and 0 <= fresh_age <= self.options['max_evidence_age_sec']
@@ -232,15 +236,21 @@ class DoorObserver:
                 binding = meta['task_binding']
                 result['evidence'] = dict(source='visual_verifier', reference=str(reference),
                     observed_at=max(captures).isoformat(),
-                    visual_contract=GRASP_CONTRACT if grasp else CLOSE_CONTRACT if close else VISUAL_CONTRACT,
+                    visual_contract=(VISUAL_HANDS_GRASP_CONTRACT if hands_only else
+                                     GRASP_CONTRACT if grasp else CLOSE_CONTRACT if close else VISUAL_CONTRACT),
                     binding={**{k: binding[k] for k in ('task_id', 'command_id', 'execution_epoch', 'controller_instance_id')},
                              **{k: meta[k] for k in ('service_instance_id', 'robot_serial')}},
                     frames=[{k: f[0][k] for k in ('frame_receipt_id', 'camera_key', 'frame_id', 'captured_at', 'sha256', 'binding_proof')} for f in frames],
                     observation_window={'start':min(captures).isoformat(), 'end':max(captures).isoformat()},
                     verifier={'id':'brain-door-verifier', 'model_revision':str(self.options['vlm'].get('model') or 'unconfigured'),
                               'prompt_revision':prompt_revision, 'policy_revision':schema})
-                result['evidence'].update(dict(object_grasped=True,left_grasped=True,right_grasped=True,holding=context['object_id'],arms_returned=True,arm_return=deepcopy(arm))
-                    if grasp else dict(door_open=not close,door_closed=close,arms_returned=True,arm_return=deepcopy(arm)))
+                if grasp:
+                    result['evidence'].update(object_grasped=True, left_grasped=True, right_grasped=True,
+                                              holding=context['object_id'])
+                else:
+                    result['evidence'].update(door_open=not close, door_closed=close)
+                if not hands_only:
+                    result['evidence'].update(arms_returned=True, arm_return=deepcopy(arm))
             return result
         except Exception as exc:
             return dict(result, status='unknown', reason=type(exc).__name__)

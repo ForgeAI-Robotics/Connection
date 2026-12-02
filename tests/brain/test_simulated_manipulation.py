@@ -117,7 +117,8 @@ class MixedReceptionTests(unittest.TestCase):
         self.assertNotIn("DREAM_INSPECTING_TABLE2", record["phase_order"])
         self.assertEqual(len(self.mock._commands), 4)
         from contracts.steps import step_spec_dict
-        self.assertEqual(record['phase_specs'], [step_spec_dict(s) for s in load_skill(self.config).phases(real=True)])
+        expected = load_skill(self.config).phases(real=True, delivery_alignment=False)
+        self.assertEqual(record['phase_specs'], [step_spec_dict(s) for s in expected])
         self.assertEqual(record['selection']['workflow_variant'], 'real_sim_manipulation')
         self.assertIsNone(record['holding'])
         self.assertEqual([r['operation'] for r in self.mock._commands.values()],

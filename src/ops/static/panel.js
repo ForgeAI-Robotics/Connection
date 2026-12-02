@@ -495,19 +495,24 @@ function render(full) {
   const items = layerItems();
   const environment = selectedLayer === "environment";
   const brain = selectedLayer === "brain";
-  $("layer-title").textContent = {brain: "大脑层", environment: "运行环境", robot: "真机层"}[selectedLayer];
-  $("layer-count").textContent = brain ? `1 个大脑 · ${items.filter((item) => item.id !== "master").length} 个输入通道` : `${items.length} 个${environment ? "仿真" : "真机"}服务`;
+  const monitor = selectedLayer === "monitor";
+  $("layer-title").textContent = {brain: "大脑层", environment: "运行环境", robot: "真机层", monitor: "检测层"}[selectedLayer];
+  $("layer-count").textContent = monitor ? "服务器到真机链路 · 真机负载与 SONIC" : brain ? `1 个大脑 · ${items.filter((item) => item.id !== "master").length} 个输入通道` : `${items.length} 个${environment ? "仿真" : "真机"}服务`;
   $("layer-hint").textContent = {
     brain: "点击上方卡片查看对应服务的运行日志。",
     environment: "选择 SIMPLE 仿真或真机，应用后到任务网页开始测试。",
     robot: "VLA 启动：SSH 后同时准备接口（含两个模型加载）、相机和 O6，在运行的直接复用。停止 HTTP 保留相机和 O6；停止全部再停 O6，相机不停。导航与网关独立管理。",
+    monitor: "服务器上的常驻服务实时采集，只读，不参与任何判断；数据存在服务器 logs/<日期>/link/ 和 logs/<日期>/robot/。",
   }[selectedLayer];
   document.querySelector(".workspace").classList.toggle("environment", environment);
+  document.querySelector(".workspace").classList.toggle("monitor", monitor);
   $("execution-settings").hidden = !environment;
   $("services-title").hidden = !environment;
-  $("tabs").hidden = brain || environment;
+  $("tabs").hidden = brain || environment || monitor;
   document.querySelector(".workspace").classList.toggle("brain", brain);
   $("layer-hint").hidden = brain;
+  $("link-panel").hidden = !monitor;
+  $("robot-panel").hidden = !monitor;
   renderCards($("cards"), items, full);
   $("log-pin").hidden = true;
   $("log-pin").textContent = "";
@@ -522,6 +527,7 @@ function render(full) {
   dots(snapshot.brain || [], "brain-dots");
   dots((snapshot.environment || []).filter((item) => item.id === "simple_o7"), "environment-dots");
   dots(snapshot.robot || [], "robot-dots");
+  renderMonitorDots();
 }
 
 function renderCards(cards, items, full) {
@@ -702,7 +708,7 @@ async function refreshOverview() {
 
 function refresh() {
   // Each layer completes independently. Logs never wait for health checks.
-  refreshLayer(selectedLayer);
+  if (selectedLayer !== "monitor") refreshLayer(selectedLayer);
   for (const layer of ["brain", "environment", "robot"]) {
     if (layer !== selectedLayer) refreshLayer(layer);
   }
@@ -878,6 +884,358 @@ document.querySelectorAll(".layer").forEach((button) => {
   button.onclick = () => selectLayer(button.dataset.layer);
 });
 
+// Server-to-robot link strip (ops.link_monitor). Display only; it gates nothing.
+let linkInFlight = false;
+const LINK_STATE = {ok: ["正常", "up"], spiky: ["有抖动", "partial"], bad: ["有断续", "down"],
+  down: ["不通", "down"], starting: ["启动中", "busy"]};
+const SVG_NS = "http://www.w3.org/2000/svg";
+const monitorDotState = {link: "unknown", robot: "unknown"};
+
+function renderMonitorDots() {
+  const host = $("monitor-dots");
+  if (!host) return;
+  host.replaceChildren(...[["link", "服务器到真机链路"], ["robot", "真机负载与 SONIC"]].map(([key, name]) => {
+    const dot = document.createElement("span");
+    dot.className = `dot ${monitorDotState[key]}`;
+    dot.title = name;
+    return dot;
+  }));
+}
+
+function linkMs(value) {
+  return value === null || value === undefined ? "—" : `${value}`;
+}
+
+function linkY(ms) {
+  return 100 - 100 * Math.sqrt(Math.min(ms, 1000) / 1000);
+}
+
+function svgEl(name, attrs) {
+  const el = document.createElementNS(SVG_NS, name);
+  for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+  return el;
+}
+
+function renderLinkChart(series, spike, cutoff) {
+  const parts = [];
+  for (const ms of [spike, cutoff]) {
+    parts.push(svgEl("line", {x1: 0, x2: 600, y1: linkY(ms), y2: linkY(ms),
+      class: ms >= cutoff ? "ref cutoff" : "ref spike"}));
+  }
+  let path = "";
+  let pen = false;
+  for (const [t, ms] of series || []) {
+    const x = (600 + (t / 300) * 600).toFixed(1);
+    if (ms === null) {
+      parts.push(svgEl("line", {x1: x, x2: x, y1: 0, y2: 10, class: "lost"}));
+      pen = false;
+      continue;
+    }
+    path += `${pen ? "L" : "M"}${x} ${linkY(ms).toFixed(1)}`;
+    pen = true;
+  }
+  if (path) parts.push(svgEl("path", {d: path, class: "rtt"}));
+  $("link-chart").replaceChildren(...parts);
+}
+
+function renderLinkStats(robot, router, spike, cutoff) {
+  const table = $("link-stats");
+  const head = document.createElement("tr");
+  for (const text of ["", "平均", "P95", "最大", "丢包", ">200ms", ">500ms"]) {
+    const th = document.createElement("th");
+    th.textContent = text;
+    head.append(th);
+  }
+  const rows = [head];
+  const lines = [["10 秒", robot.windows?.["10s"]], ["1 分钟", robot.windows?.["60s"]],
+    ["10 分钟", robot.windows?.["600s"]], ["路由器 1 分钟", router?.windows?.["60s"]]];
+  for (const [label, w] of lines) {
+    const tr = document.createElement("tr");
+    const cells = [label, linkMs(w?.avg), linkMs(w?.p95), linkMs(w?.max),
+      w?.sent ? `${w.lost}/${w.sent}` : "—", linkMs(w?.over_200), linkMs(w?.over_500)];
+    cells.forEach((text, index) => {
+      const td = document.createElement(index ? "td" : "th");
+      td.textContent = text;
+      if (index === 3 && w?.max >= cutoff || index === 4 && w?.lost || index === 6 && w?.over_500) td.className = "bad";
+      else if (index === 3 && w?.max >= spike || index === 5 && w?.over_200) td.className = "warn";
+      tr.append(td);
+    });
+    rows.push(tr);
+  }
+  table.replaceChildren(...rows);
+}
+
+function renderLink(data) {
+  const badge = $("link-badge");
+  if (!data.running) {
+    badge.textContent = "未运行";
+    badge.className = "badge down";
+    $("link-now").textContent = data.error || "";
+    monitorDotState.link = "down";
+    renderMonitorDots();
+    return;
+  }
+  const robot = data.robot || {};
+  const [label, cls] = LINK_STATE[robot.state] || ["未知", "unknown"];
+  monitorDotState.link = cls;
+  renderMonitorDots();
+  badge.textContent = label;
+  badge.className = `badge ${cls}`;
+  $("link-now").textContent = `${robot.host} 当前 ${linkMs(robot.last_rtt_ms)} ms · 每 ${robot.interval_s} 秒一次`;
+  $("link-path").textContent = `日志 ${data.log_dir}/`;
+  renderLinkChart(robot.series, data.spike_ms, data.cutoff_ms);
+  renderLinkStats(robot, data.router, data.spike_ms, data.cutoff_ms);
+  const wifi = data.wifi || {};
+  if (wifi.available) {
+    const age = Math.max(0, Math.round(Date.now() / 1000 - wifi.read_at));
+    $("link-wifi").textContent = `机器人 Wi‑Fi：${wifi.ssid || "?"} · 信号 ${wifi.signal_dbm} dBm · AP ${wifi.bssid} · ` +
+      `${wifi.freq_mhz} MHz · 发 ${wifi.tx_mbps} / 收 ${wifi.rx_mbps} Mbit/s · NX 负载 ${(wifi.load || [])[0] ?? "—"} · ${age} 秒前`;
+  } else {
+    $("link-wifi").textContent = `机器人 Wi‑Fi：未读取（${wifi.reason || "未知"}）`;
+  }
+  const events = (data.events || []).slice().reverse().slice(0, 6);
+  $("link-events").replaceChildren(...events.map(([t, text]) => {
+    const div = document.createElement("div");
+    div.textContent = `${new Date(t * 1000).toLocaleTimeString("zh-CN", {hour12: false})} ${text}`;
+    return div;
+  }));
+}
+
+async function refreshLink() {
+  if (linkInFlight) return;
+  linkInFlight = true;
+  try {
+    const response = await fetch("/api/link", {signal: AbortSignal.timeout(3000)});
+    renderLink(await response.json());
+  } catch (error) {
+    renderLink({running: false, error: "链路状态读取失败"});
+  } finally {
+    linkInFlight = false;
+  }
+}
+
+// Robot (NX) load and SONIC health strip (ops.robot_monitor). Display only; it gates nothing.
+let robotInFlight = false;
+const ROBOT_STATE = {ok: ["正常", "up"], freezing: ["有冻结", "partial"], bad: ["延迟大", "down"],
+  damping: ["锁阻尼", "down"], latched: ["保护锁定", "down"], sonic_down: ["SONIC 未运行", "unknown"], disconnected: ["未连接", "down"]};
+
+function robotStateY(ms) {
+  return 100 - 100 * Math.sqrt(Math.min(ms, 1000) / 1000);
+}
+
+function renderRobotCharts(data) {
+  const x = (t) => (600 + (t / 600) * 600).toFixed(1);
+  const series = data.load_series || [];
+  const peak = Math.max(16, ...series.map(([, v]) => v));
+  const y = (v) => (100 - 100 * Math.min(v, peak) / peak).toFixed(1);
+  const loadParts = [svgEl("line", {x1: 0, x2: 600, y1: y(8), y2: y(8), class: "ref spike"})];
+  let path = "";
+  series.forEach(([t, v], i) => { path += `${i ? "L" : "M"}${x(t)} ${y(v)}`; });
+  if (path) loadParts.push(svgEl("path", {d: path, class: "rtt"}));
+  $("robot-load-chart").replaceChildren(...loadParts);
+  const ty = (c) => (100 - 100 * (Math.min(Math.max(c, 30), 100) - 30) / 70).toFixed(1);
+  const limits = data.session?.thermal_limits;
+  const motorParts = [];
+  if (limits) {
+    motorParts.push(svgEl("line", {x1: 0, x2: 600, y1: ty(limits.casing), y2: ty(limits.casing), class: "ref spike"}));
+    motorParts.push(svgEl("line", {x1: 0, x2: 600, y1: ty(limits.winding), y2: ty(limits.winding), class: "ref cutoff"}));
+  }
+  let mp = "";
+  (data.motor_series || []).forEach(([t, c], i) => { mp += `${i ? "L" : "M"}${x(t)} ${ty(c)}`; });
+  if (mp) motorParts.push(svgEl("path", {d: mp, class: "rtt"}));
+  $("robot-motor-chart").replaceChildren(...motorParts);
+  const freeze = data.freeze_ms || 50, big = data.big_ms || 500;
+  const parts = [
+    svgEl("line", {x1: 0, x2: 600, y1: robotStateY(freeze), y2: robotStateY(freeze), class: "ref spike"}),
+    svgEl("line", {x1: 0, x2: 600, y1: robotStateY(big), y2: robotStateY(big), class: "ref cutoff"}),
+  ];
+  let low = "";
+  (data.lowstate_series || []).forEach(([t, v], i) => { low += `${i ? "L" : "M"}${x(t)} ${robotStateY(v).toFixed(1)}`; });
+  if (low) parts.push(svgEl("path", {d: low, class: "rtt"}));
+  for (const [t, v] of data.stale_series || []) {
+    parts.push(svgEl("line", {x1: x(t), x2: x(t), y1: 100, y2: robotStateY(v).toFixed(1), class: "lost"}));
+  }
+  $("robot-state-chart").replaceChildren(...parts);
+  // Internal Ethernet: fewest packets in any 100 ms slot of each second. A dip means less data reached the NX.
+  const net = data.net_series || [];
+  const netParts = [];
+  if (net.length) {
+    const sorted = net.map(([, r]) => r).sort((a, b) => a - b);
+    const usual = sorted[Math.floor(sorted.length / 2)] || 1;
+    const ny = (v) => (100 - 100 * Math.min(v, usual * 1.25) / (usual * 1.25)).toFixed(1);
+    netParts.push(svgEl("line", {x1: 0, x2: 600, y1: ny(usual / 2), y2: ny(usual / 2), class: "ref spike"}));
+    let np = "";
+    net.forEach(([t, r], i) => { np += `${i ? "L" : "M"}${x(t)} ${ny(r)}`; });
+    netParts.push(svgEl("path", {d: np, class: "rtt"}));
+    for (const [t, , , dropped] of net) {
+      if (dropped) netParts.push(svgEl("line", {x1: x(t), x2: x(t), y1: 0, y2: 100, class: "lost"}));
+    }
+  }
+  $("robot-net-chart").replaceChildren(...netParts);
+}
+
+function renderRobotNet(n, w) {
+  if (!n || !w) {
+    $("robot-net").textContent = "机身内部网：等待数据";
+    return;
+  }
+  const sonic = n.pid ?
+    `SONIC 线程等 CPU 最长 ${w.wait} ms/秒（${w.wait_thread}），收包线程单格最长 ${w.recv_wait} ms、连续整格 ${w.recv_run}` :
+    "SONIC 未运行，暂无线程等待数据";
+  $("robot-net").textContent = `机身内部网：每秒收 ${n.rx} 包（广播类 ${n.mc}）· 最近 10 分钟：每 0.1 秒最少 ${w.rmin} 包（广播类 ${w.mmin}），` +
+    `缺口 ${w.dips} 次，NX 丢包 ${w.drops} · ${sonic} · 监测采样间隔最长 ${w.gap} ms`;
+}
+
+function renderRobotStats(windows) {
+  const head = document.createElement("tr");
+  for (const text of ["", "冻结次数", "最大冻结", "循环最大延迟", "锁阻尼", "左踝卡住", "左踝补偿介入"]) {
+    const th = document.createElement("th");
+    th.textContent = text;
+    head.append(th);
+  }
+  const rows = [head];
+  for (const [label, key] of [["1 分钟", "60s"], ["10 分钟", "600s"], ["本次 SONIC", "session"]]) {
+    const w = windows?.[key] || {};
+    const tr = document.createElement("tr");
+    const cells = [label, w.stale ?? "—", w.stale_max ? `${w.stale_max} ms` : "—",
+      w.lowstate_max ? `${w.lowstate_max} ms` : "—", w.damping ?? "—", w.ankle_lines ?? "—", w.ate_applied ?? "—"];
+    cells.forEach((text, index) => {
+      const td = document.createElement(index ? "td" : "th");
+      td.textContent = text;
+      if (index === 2 && w.stale_max >= 200 || index === 3 && w.lowstate_max >= 200 ||
+          index === 4 && w.damping || index === 5 && w.ankle_lines) td.className = "bad";
+      else if (index === 1 && w.stale || index === 2 && w.stale_max >= 50 || index === 6 && w.ate_applied) td.className = "warn";
+      tr.append(td);
+    });
+    rows.push(tr);
+  }
+  $("robot-stats").replaceChildren(...rows);
+}
+
+function renderRobot(data) {
+  const badge = $("robot-badge");
+  if (!data.running) {
+    badge.textContent = "未运行";
+    badge.className = "badge down";
+    $("robot-now").textContent = data.error || "";
+    monitorDotState.robot = "down";
+    renderMonitorDots();
+    return;
+  }
+  const [label, cls] = ROBOT_STATE[data.state] || ["未知", "unknown"];
+  monitorDotState.robot = cls;
+  renderMonitorDots();
+  badge.textContent = label;
+  badge.className = `badge ${cls}`;
+  const load = data.load;
+  const m = data.motor;
+  const field = m?.field === "winding" ? "线圈" : m?.field === "casing" ? "外壳" : (m?.field || "");
+  const motorText = m ? ` · 电机最高 ${m.motor_max}（${m.motor} ${field}，${Math.max(0, Math.round(Date.now() / 1000 - m.at))} 秒前）· 电量 ${m.soc}` :
+    " · 电机温度：读取中";
+  $("robot-now").textContent = load ?
+    `NX 负载 ${load.l1.toFixed(1)}（8 核）· CPU 忙 ${load.busy}% · 可用内存 ${(load.avail_mb / 1024).toFixed(1)} GB · NX 芯片温度 ${load.tmax_c}°C${motorText}` :
+    (data.error || "等待数据");
+  $("robot-path").textContent = `日志 ${data.log_dir}/`;
+  const s = data.session;
+  if (s) {
+    const running = load?.sonic_running;
+    const mins = s.started ? Math.max(0, Math.round((Date.now() / 1000 - s.started) / 60)) : null;
+    const age = running ? (mins !== null ? `（已运行 ${mins} 分钟）` : "") : "（已结束）";
+    const a = s.last_ankle;
+    const when = a?.at ? `${Math.max(0, Math.round(Date.now() / 1000 - a.at))} 秒前` : "接入监测前，时间未知";
+    const ankle = a ? ` · 左踝最近（${when}）：${a.state}，目标 ${a.target_q.toFixed(2)} 实测 ${a.measured_q.toFixed(2)}` +
+      `（差 ${a.error.toFixed(2)} rad）${a.winding ? `，俯仰/踝对温度 ${a.winding}°C` : ""}` : "";
+    $("robot-session").textContent = `SONIC 会话 ${s.id}${age} · 版本 ${s.release} · ` +
+      `左踝补偿 ${s.ate_mode ?? "?"} / ${s.ate_profile ?? "?"} / 站立修正 ${s.standing_adjustment ?? "?"} · ` +
+      `热保护 ${s.thermal ?? "未见启用"} · 卡死保护自动解锁 ${s.stall_auto_recovery ?? "未启用"} · 规划器 ${s.planner_backend ?? "?"} · 指令线程 ${s.writer ?? "?"}${ankle}`;
+  } else {
+    $("robot-session").textContent = data.error ? `未连接：${data.error}` : "尚未发现 SONIC 会话";
+  }
+  renderRobotCharts(data);
+  renderRobotNet(data.net, data.net_window);
+  renderRobotStats(data.windows);
+  renderRobotCheck(data.checklist || []);
+  renderRobotSessions(data.sessions || []);
+  renderRobotIncidents(data.incidents || []);
+  const top = (data.top || []).slice(0, 8).map(([pcpu, name]) => `${name} ${Math.round(pcpu)}%`).join(" · ");
+  $("robot-top").textContent = top ? `最耗 CPU：${top}` : "";
+  const events = (data.events || []).slice().reverse().slice(0, 8);
+  $("robot-events").replaceChildren(...events.map(([t, text]) => {
+    const div = document.createElement("div");
+    div.textContent = `${new Date(t * 1000).toLocaleTimeString("zh-CN", {hour12: false})} ${text}`;
+    return div;
+  }));
+}
+
+function renderRobotCheck(items) {
+  const host = $("robot-check");
+  const mark = {ok: "✓", warn: "!", bad: "✗", info: "·"};
+  const label = document.createElement("span");
+  label.className = "robot-check-label";
+  label.textContent = "站立前检查（仅提示）";
+  host.replaceChildren(label, ...items.map(([level, name, text]) => {
+    const chip = document.createElement("span");
+    chip.className = `chk chk-${level}`;
+    chip.textContent = `${mark[level] || "·"} ${name}：${text}`;
+    return chip;
+  }));
+}
+
+function renderRobotSessions(rows) {
+  const table = $("robot-sessions");
+  const head = document.createElement("tr");
+  for (const text of ["会话", "版本", "时长", "冻结（次 / 最大）", "循环最大延迟", "锁阻尼", "左踝卡住", "补偿介入", "电机最高", "NX 负载最高", "结束"]) {
+    const th = document.createElement("th");
+    th.textContent = text;
+    head.append(th);
+  }
+  const out = [head];
+  for (const r of rows) {
+    const tr = document.createElement("tr");
+    const cells = [
+      `${r.id}${r.source === "backfill" ? "（回溯）" : r.partial ? "（中途接入）" : ""}`,
+      (r.release || "").replace(/^g1_2-/, ""),
+      r.duration_min != null ? `${r.duration_min} 分` : "—",
+      `${r.stale ?? 0} / ${r.stale_max ? r.stale_max + " ms" : "—"}`,
+      r.lowstate_max ? `${r.lowstate_max} ms` : "—",
+      r.damping ? `${r.damping}（${(r.damping_reasons || []).join(",")}）` : "0",
+      r.ankle_lines ?? 0,
+      r.ate_applied ?? 0,
+      r.motor_max != null ? `${r.motor_max}°C ${r.motor_max_name || ""}` : "—",
+      r.load_max != null ? r.load_max : "—",
+      r.end_reason || "",
+    ];
+    cells.forEach((text, index) => {
+      const td = document.createElement(index ? "td" : "th");
+      td.textContent = text;
+      if (index === 5 && r.damping || index === 4 && r.lowstate_max >= 200) td.className = "bad";
+      else if (index === 6 && r.ankle_lines || index === 3 && r.stale) td.className = "warn";
+      tr.append(td);
+    });
+    out.push(tr);
+  }
+  table.replaceChildren(...out);
+}
+
+function renderRobotIncidents(list) {
+  $("robot-incidents").textContent = list.length ?
+    "事故现场（锁阻尼时自动保存）：" + list.map((i) =>
+      `${new Date(i.at * 1000).toLocaleTimeString("zh-CN", {hour12: false})} ${i.desc} → ${i.dir}`).join("；") : "";
+}
+
+async function refreshRobot() {
+  if (robotInFlight) return;
+  robotInFlight = true;
+  try {
+    const response = await fetch("/api/robot", {signal: AbortSignal.timeout(3000)});
+    renderRobot(await response.json());
+  } catch (error) {
+    renderRobot({running: false, error: "真机状态读取失败"});
+  } finally {
+    robotInFlight = false;
+  }
+}
+
 $("server-address").textContent = window.location.host;
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) { refresh(); loadLogs(false); }
@@ -887,9 +1245,17 @@ render(true);
 showLogPlaceholder();
 loadLogs(true);
 refresh();
+refreshLink();
+refreshRobot();
 setInterval(() => {
   if (!document.hidden) refresh();
 }, 3000);
+setInterval(() => {
+  if (!document.hidden) refreshLink();
+}, 2000);
+setInterval(() => {
+  if (!document.hidden) refreshRobot();
+}, 2000);
 // Follow process output independently of slow health checks and service actions.
 // loadLogs keeps one request in flight and discards replies for old selections.
 setInterval(() => {

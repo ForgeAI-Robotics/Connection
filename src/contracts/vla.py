@@ -4,16 +4,22 @@ import re
 
 TEST_OPERATIONS = frozenset({'close_fridge_test'})
 CLOSE_OPERATIONS = frozenset({'close_fridge', 'close_fridge_test'})
-NATIVE_OPERATIONS = frozenset({'open_fridge', 'grasp_cola', 'close_fridge', 'place_cola'}) | TEST_OPERATIONS
+NATIVE_OPERATIONS = frozenset({'open_fridge', 'grasp_cola', 'close_fridge', 'place_cola', 'align_station'}) | TEST_OPERATIONS
 MANIPULATION_OPERATIONS = NATIVE_OPERATIONS | {'pick', 'place'}
 HOLDING_SCHEMA = 'g1/o6-holding-evidence/v1'
 VISUAL_ARM_GRASP_CONTRACT = 'fq/vla-grasp-cola-wrist-return-evidence/v2'
+VISUAL_HANDS_GRASP_CONTRACT = 'fq/vla-grasp-cola-wrist-hands-only/v1'
 
 
 def visual_arm_grasp(evidence):
     """Identify the wrist/arm contract; validate_evidence verifies its conditions."""
     return (isinstance(evidence, dict) and evidence.get('source') == 'visual_verifier'
             and evidence.get('visual_contract') == VISUAL_ARM_GRASP_CONTRACT)
+
+
+def visual_grasp(evidence):
+    return (isinstance(evidence, dict) and evidence.get('source') == 'visual_verifier'
+            and evidence.get('visual_contract') in {VISUAL_ARM_GRASP_CONTRACT, VISUAL_HANDS_GRASP_CONTRACT})
 
 
 def manual_holding_assumed(request):
@@ -36,6 +42,8 @@ def validate_request(body):
     keys = {'contract_version', 'task_id', 'command_id', 'operation', 'object_id', 'target_area', 'navigation_proof'}
     if isinstance(body, dict) and body.get('operation') in TEST_OPERATIONS:
         keys.remove('navigation_proof')
+    if isinstance(body, dict) and body.get('operation') == 'place_cola' and body.get('align_before_place') is True:
+        keys.add('align_before_place')
     if (not isinstance(body, dict) or set(body) != keys or body['contract_version'] != CONTRACT_VERSION
             or body['operation'] not in NATIVE_OPERATIONS):
         raise ValueError('新 VLA 动作合同无效')
@@ -43,16 +51,19 @@ def validate_request(body):
         raise ValueError('新 VLA 动作需要 1–128 位机器标识')
     if body['operation'] == 'place_cola' and (body['target_area'], body['object_id']) != ('table_1', 'cola_can_1'):
         raise ValueError('放可乐只接受已登记的 1 号桌和可乐')
+    if body['operation'] == 'align_station' and (body['target_area'], body['object_id']) != ('relay_2', 'cola_can_1'):
+        raise ValueError('持物精调只接受已登记的中转点 2 和可乐')
     if body['operation'] in TEST_OPERATIONS:
         return
     proof = body['navigation_proof']
+    arrival_target = 'door_1' if body['operation'] == 'align_station' else body['target_area']
     if (not isinstance(proof, dict) or set(proof) != {'dream_command_id', 'target_id', 'state'}
-            or not machine_id(proof['dream_command_id']) or proof['target_id'] != body['target_area']
+            or not machine_id(proof['dream_command_id']) or proof['target_id'] != arrival_target
             or proof['state'] != 'succeeded'):
         raise ValueError('新 VLA 动作的导航证明无效')
 
 
-def validate_evidence(operation, object_id, evidence, ready_at):
+def validate_evidence(operation, object_id, evidence, ready_at, *, hands_only=False):
     if not isinstance(evidence, dict) or evidence.get('source') not in {'operator_observation', 'visual_verifier'}:
         raise ValueError('需要现场观察或视觉核验的真实效果证据')
     reference = evidence.get('reference')
@@ -66,7 +77,12 @@ def validate_evidence(operation, object_id, evidence, ready_at):
         valid = False
     if not valid:
         raise ValueError('证据时间须带时区，且处于本次执行／暂停确认的有效观察窗口内')
-    if operation == 'open_fridge':
+    if hands_only or evidence.get('visual_contract') == VISUAL_HANDS_GRASP_CONTRACT:
+        valid = (hands_only and operation == 'grasp_cola'
+                 and evidence.get('visual_contract') == VISUAL_HANDS_GRASP_CONTRACT
+                 and evidence.get('source') == 'visual_verifier' and evidence.get('holding') == object_id
+                 and all(evidence.get(key) is True for key in ('object_grasped', 'left_grasped', 'right_grasped')))
+    elif operation == 'open_fridge':
         if evidence.get('visual_contract') == 'fq/vla-open-fridge-head-arm-evidence/v2':
             arm = evidence.get('arm_return') or {}
             valid = (evidence.get('source') == 'visual_verifier' and evidence.get('door_open') is True

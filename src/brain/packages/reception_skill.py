@@ -110,11 +110,39 @@ class ReceptionSkill:
             result.append(step)
         return tuple(result)
 
-    def phases(self, *, nav_only=False, real=False):
+    def phases_from_relay2(self):
+        steps = self.phases(real=True)
+        relay = next((i for i, step in enumerate(steps) if step.key == 'relay2'), None)
+        if relay is None or steps[relay + 1].kind != 'align_station':
+            raise Rejected('当前真机流程未登记中转点 2 精调')
+        grasp_index = next(i for i, step in enumerate(steps) if step.kind == 'grasp_cola')
+        grasp, verify = steps[grasp_index:grasp_index + 2]
+        hold = replace(grasp, prefix='vla-hold-cola', display_name='双手握持',
+                       target_area='operator_load', target_name='', navigation_step_id='',
+                       handoff_before='', parameters={'hands_only': True})
+        # Skip the shared relay2 alignment and keep relay3's original handoff.
+        return (hold, replace(verify, display_name='确认左右手均持有可乐'),
+                replace(steps[relay], requires_gate=True, handoff_before='to_nav'), *steps[relay + 2:])
+
+    def phases(self, *, nav_only=False, real=False, delivery_alignment=True):
         if real:
             if nav_only or not self.real_steps:
                 raise Rejected('当前 Skill 没有匹配的真机接待流程')
-            return deepcopy(self.real_steps)
+            steps = deepcopy(self.real_steps)
+            if delivery_alignment:
+                return steps
+            result = []
+            for step in steps:
+                if step.kind == 'align_station':
+                    continue
+                if step.kind == 'navigate':
+                    step.navigation.pop('require_final_orientation', None)
+                    if result and result[-1].key == 'relay2' and step.key == 'relay3':
+                        step = replace(step, handoff_before='')
+                elif step.kind == 'place_cola':
+                    step.parameters.pop('align_before_place', None)
+                result.append(step)
+            return tuple(result)
         steps = deepcopy(self.steps)
         if nav_only:
             return tuple(replace(step, handoff_before="") for step in steps if step.kind in {"local", "navigate"})
@@ -331,15 +359,17 @@ def _compile_real_workflow(definition, base_steps):
         if not isinstance(sop[key], str) or not sop[key].strip():
             raise Rejected('真机 SOP 版本与范围不能为空')
     actions = workflow['steps']
-    close = sop['version'] in {'3', '4'}
-    place = sop['version'] == '4'
+    delivery_alignment = sop['version'] == '5'
+    close = sop['version'] in {'3', '4', '5'}
+    place = sop['version'] in {'4', '5'}
     manipulation_end = 4 if close else 3
     expected_prefix = ['navigate', 'open_fridge', 'grasp_cola'] + (['close_fridge'] if close else [])
     if (not isinstance(actions, list) or len(actions) < manipulation_end
             or any(not isinstance(a, dict) for a in actions)
             or [a.get('action') for a in actions[:manipulation_end]] != expected_prefix
             or (place and actions[-1].get('action') != 'place_cola')
-            or any(a.get('action') != 'navigate' for a in actions[manipulation_end:len(actions)-int(place)])):
+            or any(a.get('action') not in ({'navigate', 'align_station'} if delivery_alignment else {'navigate'})
+                   for a in actions[manipulation_end:len(actions)-int(place)])):
         raise Rejected('真机接待必须按版本依次开门、抓取、关门、运送和放置')
     route = [s.key for s in base_steps if s.kind == 'navigate']
     # v1 was already persisted by the earlier truncated implementation. Only
@@ -348,6 +378,11 @@ def _compile_real_workflow(definition, base_steps):
     expected_route = route[:1] if legacy_short else route
     if [a.get('point') for a in actions if a['action'] == 'navigate'] != expected_route:
         raise Rejected('真机接待必须保留 Skill 的全部导航点及原顺序')
+    if delivery_alignment:
+        between = [a.get('point') if a['action'] == 'navigate' else a['action']
+                   for a in actions[manipulation_end:-1]]
+        if between != ['relay1', 'relay2', 'align_station', 'relay3', 'table1']:
+            raise Rejected('中转点 2 精调必须在到位后、横移前执行')
     steps = [deepcopy(s) for s in base_steps if s.kind == 'local']
     ids, prefixes = {s.step_id for s in steps}, set()
     navigation = None
@@ -377,6 +412,10 @@ def _compile_real_workflow(definition, base_steps):
             point['motion_mode'] = action.get('motion_mode', point['motion_mode'])
             point['goal_xyt'][2] = action.get('goal_yaw_rad', point['goal_xyt'][2])
             _validate_route_point(point)
+            if delivery_alignment and key in {'relay2', 'table1'}:
+                if point['motion_mode'] != 'forward_path':
+                    raise Rejected('交给 Harness 精调的导航段必须使用 forward_path')
+                point['require_final_orientation'] = False
             if point['motion_mode'] == 'lateral_path_aligned':
                 prior = next((s.navigation for s in reversed(steps) if s.kind == 'navigate'), {})
                 if prior.get('target_id') != 'door_1' or prior.get('route_phase') != 'door_approach':
@@ -387,7 +426,8 @@ def _compile_real_workflow(definition, base_steps):
                 default_title = verb + template.target_name
             nav_step = replace(template, step_id=step_id, prefix=prefix, deadline_sec=timeout,
                                navigation=point, display_name=title or default_title, requires_gate=index == 0,
-                               handoff_before='to_nav' if index == manipulation_end else '', requires_vla_clearance=True,
+                               handoff_before='to_nav' if index == manipulation_end or steps[-1].kind == 'align_station' else '',
+                               requires_vla_clearance=True,
                                required_holding=definition['parameters']['object_id'] if index > 2 else '',
                                requires_safe_idle=index == len(actions) - 1)
             if index == 0:
@@ -395,26 +435,30 @@ def _compile_real_workflow(definition, base_steps):
             last_navigation = nav_step
             steps.append(nav_step)
             continue
-        arrival = last_navigation if kind == 'place_cola' else navigation
+        arrival = last_navigation if kind in {'place_cola', 'align_station'} else navigation
         if action['after_navigation'] != arrival.step_id:
             raise Rejected('操控步骤必须引用对应作业点的原导航步骤')
         obj = _identifier(action['object_id'])
-        if kind in {'grasp_cola', 'place_cola'} and obj != definition['parameters']['object_id']:
+        if kind in {'grasp_cola', 'place_cola', 'align_station'} and obj != definition['parameters']['object_id']:
             raise Rejected('真机操控物体与 Skill 参数不一致')
-        target = arrival.navigation['target_id']
+        target = 'relay_2' if kind == 'align_station' else arrival.navigation['target_id']
         validate_native_request(dict(contract_version=CONTRACT_VERSION, task_id='validate', command_id='validate',
             operation=kind, object_id=obj, target_area=target,
-            navigation_proof=dict(dream_command_id='validate', target_id=target, state='succeeded')))
+            navigation_proof=dict(dream_command_id='validate', target_id=arrival.navigation['target_id'],
+                                  state='succeeded')))
         if kind == 'close_fridge' and obj != actions[1]['object_id']:
             raise Rejected('关门必须引用本任务开门的同一冰箱')
         effect = {'open_fridge': 'door_open', 'grasp_cola': 'object_held', 'close_fridge': 'door_closed',
-                  'place_cola': 'object_at_target'}[kind]
+                  'place_cola': 'object_at_target', 'align_station': 'station_aligned'}[kind]
         steps.append(StepSpec(step_id, kind, prefix=prefix, deadline_sec=timeout, object_id=obj,
             target_area=target, target_name=arrival.target_name, display_name=title,
             navigation_step_id=arrival.step_id, evidence=effect, handoff_before='to_vla',
-            requires_object_evidence=True, requires_safe_idle=True,
-            required_holding=definition['parameters']['object_id'] if kind in {'close_fridge', 'place_cola'} else '',
+            requires_object_evidence=kind != 'align_station', requires_safe_idle=True,
+            parameters={'align_before_place': True} if delivery_alignment and kind == 'place_cola' else {},
+            required_holding=definition['parameters']['object_id'] if kind in {'close_fridge', 'place_cola', 'align_station'} else '',
             writes='in_gripper' if kind == 'grasp_cola' else target if kind == 'place_cola' else ''))
+        if kind == 'align_station':
+            continue
         verify_id = _identifier(action.get('verification_id', 'VERIFY_' + step_id))
         if verify_id in ids:
             raise Rejected('真机核验步骤身份重复')

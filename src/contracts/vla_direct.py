@@ -64,6 +64,22 @@ def business_request(body):
         if result['operation'] != 'open_fridge' or body['start_position'] != 'operator_placed':
             raise ValueError('仅支持现场摆放后的开门')
         result['start_position'] = body['start_position']
+    if 'align_before_place' in body:
+        if result['operation'] != 'place_cola' or body['align_before_place'] is not True:
+            raise ValueError('精调后放置只适用于 1 号桌放可乐')
+        result['align_before_place'] = True
+    if 'hands_only' in body:
+        if (body['hands_only'] is not True or (result['operation'], result['object_id'], result['target_area'])
+                != ('grasp_cola', 'cola_can_1', 'operator_load')):
+            raise ValueError('双手握持只适用于现场递罐的接待联调')
+        result['hands_only'] = True
+    if 'operator_holding' in body:
+        proof = body['operator_holding']
+        if (result['operation'] not in {'align_station', 'place_cola'} or not isinstance(proof, dict)
+                or not all(proof.get(key) == value for key, value in (
+                    ('source', 'human_skip'), ('task_id', result['task_id']), ('holding', result['object_id'])))):
+            raise ValueError('人工持物确认须与本任务的运送动作一致')
+        result['operator_holding'] = deepcopy(proof)
     return result
 
 
@@ -77,19 +93,25 @@ def stop_facts(raw):
     def confirmed(field):
         values = [value[field] for value in levels if field in value]
         return bool(values) and all(value is True for value in values)
+    not_started = (result.get('action_started') is False
+                   and all(value.get('action_started', False) is False for value in exits)
+                   and raw.get('state') in {'failed', 'cancelled'})
+    if raw.get('hands_only') is True:
+        stopped = (all(confirmed(k) for k in ('policy_stopped', 'publisher_stopped', 'output_fenced'))
+                   and (not_started or confirmed('action_port_released')))
+        return stopped, stopped
     if raw.get('operation') == 'grasp_cola' and visual_arm_grasp(result.get('evidence')):
         # The authenticated wrist/arm effect is complete; NAV needs the body
         # publishing path released, not another O6 object-retention decision.
         stopped = all(confirmed(k) for k in ('policy_stopped', 'publisher_stopped', 'action_port_released'))
         return stopped, stopped
-    not_started = (result.get('action_started') is False
-                   and all(value.get('action_started', False) is False for value in exits)
-                   and raw.get('state') in {'failed', 'cancelled'})
     # No issued action is different from a measured body stop. Keep raw nulls;
     # only the command execution slot can be cleared in this branch.
     stopped = (confirmed('policy_stopped') and confirmed('publisher_stopped')
                and ((not_started and confirmed('output_fenced')) or
                     all(confirmed(k) for k in ('body_stopped', 'hands_stopped', 'hold_verified'))))
+    if raw.get('operation') == 'align_station':
+        return stopped, stopped and confirmed('action_port_released')
     return stopped, stopped
 
 

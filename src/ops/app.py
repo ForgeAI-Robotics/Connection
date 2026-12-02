@@ -123,6 +123,22 @@ def create_app(*, switch_pool=None):
         return jsonify(overview())
 
 
+    @app.get('/api/link')
+    def api_link():
+        # Status file written by ops.link_monitor; display only.
+        from ops.link_monitor import read_status
+        response = jsonify(read_status())
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @app.get('/api/robot')
+    def api_robot():
+        # Status file written by ops.robot_monitor; display only.
+        from ops.robot_monitor import read_status
+        response = jsonify(read_status())
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
     @app.get('/api/brain/diagnostics')
     @app.get('/api/brain/diagnostics/export')
     def brain_diagnostics():

@@ -13,7 +13,7 @@ from tests.brain.test_kernel_reception import FakeBody, _runtime
 class FailurePresentationTests(unittest.TestCase):
     def test_buttons_follow_status_and_cancel_task_label(self):
         page = Path('src/entries/web/templates/index.html').read_text()
-        for name in ('start', 'start-fridge', 'start-nav', 'skip', 'pause', 'continue', 'cancel'):
+        for name in ('start', 'start-fridge', 'start-relay2', 'start-nav', 'skip', 'pause', 'continue', 'cancel'):
             self.assertIn(f'id="task-{name}" disabled', page)
         self.assertIn('>取消任务</button>', page)
         code = page[page.index('        let taskSubmitting'):page.index('        // 发布任务')]
@@ -23,14 +23,17 @@ const document={getElementById(id){return nodes[id] ||= {}}};
 updateTaskButtons();
 assert(nodes['task-start'].disabled && nodes['task-cancel'].disabled);
 assert.strictEqual(nodes['task-start-fridge'].disabled, nodes['task-start'].disabled);
+assert.strictEqual(nodes['task-start-relay2'].disabled, nodes['task-start'].disabled);
 taskStatusKnown=true; displayedTask={state:'cancelled',terminal:true,task_id:'t',blocks_new_motion:false};
 updateTaskButtons();
 assert(!nodes['task-start'].disabled && nodes['task-cancel'].disabled && nodes['task-continue'].disabled);
 assert.strictEqual(nodes['task-start-fridge'].disabled, nodes['task-start'].disabled);
+assert.strictEqual(nodes['task-start-relay2'].disabled, nodes['task-start'].disabled);
 displayedTask={state:'running',terminal:false,task_id:'t',can_skip:true,blocks_new_motion:true};
 updateTaskButtons();
 assert(nodes['task-start'].disabled && !nodes['task-pause'].disabled && !nodes['task-skip'].disabled);
 assert.strictEqual(nodes['task-start-fridge'].disabled, nodes['task-start'].disabled);
+assert.strictEqual(nodes['task-start-relay2'].disabled, nodes['task-start'].disabled);
 assert(!nodes['task-cancel'].disabled && nodes['task-continue'].disabled);
 displayedTask={...displayedTask,state:'paused',can_resume:true}; updateTaskButtons();
 assert(nodes['task-pause'].disabled && !nodes['task-continue'].disabled);

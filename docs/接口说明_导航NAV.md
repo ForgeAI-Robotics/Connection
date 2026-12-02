@@ -403,7 +403,7 @@ relay2/relay3 延续旧门段语义；relay1 的目标与路段名称是本地�
 | `frame_id` | 是 | 仅 `map` |
 | `goal_xyt` | 是 | 三个有限数，单位米／米／弧度；独立 NAV 不强制匹配旧参考坐标 |
 | `motion_mode` | 否 | 默认 `forward_path`，也支持 `lateral_path_aligned`；大脑显式传值 |
-| `require_final_orientation` | 否 | 布尔值，默认 true；横移模式必须 true，大脑当前路线显式 true |
+| `require_final_orientation` | 否 | 布尔值，默认 true；横移模式必须 true。G1_2 真机接待 v5 在 `door_approach`（第 3 段）和 `table1_approach`（第 5 段）发送 false，使用 `position_only` 的位置与现有停稳判据。 |
 
 接收成功返回 HTTP 202：
 
@@ -557,11 +557,13 @@ accepted
 
 ## 当前Planner末端到达口径（2026-11-12源码更新）
 
+2026-11-30，NX 的 Planner 启动覆盖将 `position_only_goal_tolerance`、`position_only_goal_trigger_tolerance` 均改为 0.28 m。接待流程中，中转点 2 和 1 号桌使用该档，冰箱点 `table_2` 继续使用 `precision_table2` 的 0.28 m。默认档和门口对齐档的两项均为 0.18 m。启动参数列表中后加载的 Planner 覆盖优先于 `navigation_sonic.launch.py` 默认值。现场重新启动包含 `nav2point` 的导航服务后，可用 `ros2 param get /nav2point_sonic position_only_goal_tolerance` 和 `ros2 param get /nav2point_sonic position_only_goal_trigger_tolerance` 确认两项均为 0.28。部署与离线对照见[位置档 28 cm 验证](多端联调_导航与定位.md#nav-position-only-28cm-20261130)。
+
 2026-11-12按用户明确要求，仅将冰箱table_2对应precision_table2配置的捕获阈值precision_goal_trigger_tolerance和最终位置容差precision_goal_tolerance从0.18m改为0.28m。冰箱取消最终朝向后也使用该专属位置gate，不再被通用position_only的18cm覆盖；其他default／door_alignment／position_only配置仍为18cm，其他点不变。60cm提前停车和原生IDLE／实测稳定窗口确认保留，冰箱最终朝向仍由Harness调整。NX源码、原指纹及测试已写回，188项离线回归通过；本轮未重启NAV／设置运行参数／发动作，当前旧实例仍须按原正式入口加载匹配源码与启动覆盖才能使用28cm。修改及范围见[冰箱28cm验证](多端联调_导航与定位.md#nav-fridge-28cm-20261112)。
 
 早间源码核查时NX没有运行NAV／9882／nav2point；同日14:45:01已通过正在运行的/nav2point_sonic参数服务只读复核，进程PID13993，当前continuous_planner_motion=true、planner_terminal_refinement_enabled=true。execution_backend.json选择planner；navigation_sonic.launch.py的参数列表后项planner_overrides覆盖前项Token默认值，以下门限已有本次运行参数证据，不能按nav2point声明的通用默认值解释当前入口。
 
-当前Planner末端有一次提前停车：planner_initial_stop_distance_m=0.60、planner_stable_final_approach=false、unified_path_tracking=true；在目标直线距离及沿当前路径剩余长度均进入60cm内、且尚在所选捕获范围外时触发。停车确认后若已在所选最终容差内即可完成；否则继续沿原路线靠近再捕获停车，冰箱新源码两门限均为28cm，其他点18cm。若已建立同原生实例的有效实测停车模型，预测停车也可能更早请求IDLE，因此60cm不是精确的物理停住位置。旧Token terminal_control_enabled=false，terminal_entry_distance=0.70不控制当前Planner路径；Planner类默认0.45m在unified模式下也不是该提前停车阈值。开冰箱Harness只在NAV完成并交接后接管，不会因其四向小步库已启用就自动关闭NAV末端。此前18cm运行依据保留在[末端生效核查](多端联调_导航与定位.md#nav-current-arrival-audit-20261111)。
+当前Planner末端有一次提前停车：planner_initial_stop_distance_m=0.60、planner_stable_final_approach=false、unified_path_tracking=true；在目标直线距离及沿当前路径剩余长度均进入60cm内、且尚在所选捕获范围外时触发。停车确认后若已在所选最终容差内即可完成；否则继续沿原路线靠近再捕获停车。若已建立同原生实例的有效实测停车模型，预测停车也可能更早请求IDLE，因此60cm不是精确的物理停住位置。旧Token terminal_control_enabled=false，terminal_entry_distance=0.70不控制当前Planner路径；Planner类默认0.45m在unified模式下也不是该提前停车阈值。开冰箱Harness只在NAV完成并交接后接管，不会因其四向小步库已启用就自动关闭NAV末端。此前18cm运行依据保留在[末端生效核查](多端联调_导航与定位.md#nav-current-arrival-audit-20261111)。
 
 2026-11-12修改前实时ROS参数与本轮日志确认旧18cm分工仍生效。普通末段track路径的Planner适配器最低名义速度为0.20；本轮完成前20秒，0.013—0.095m/s的小平移请求被转换为0.20名义输入，不能当成同比例身体低速。随后用户选择仅把冰箱两门限改为28cm，未移除60cm停车／未改其他点或速度映射；该源码更新尚待现场加载，不能把离线结果当真机通过。原测量见[冰箱低速与交接核查](多端联调_导航与定位.md#nav-fridge-low-speed-handoff-20261112)。
 

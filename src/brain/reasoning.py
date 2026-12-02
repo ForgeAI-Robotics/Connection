@@ -59,6 +59,8 @@ class TaskReasoner:
                 chosen['workflow_variant'] = 'real'
             elif skill.real_sop and chosen['sop']['id'] == skill.real_sop['id'] + '.from_fridge':
                 chosen['workflow_variant'] = 'real_from_fridge'
+            elif skill.real_sop and chosen['sop']['id'] == skill.real_sop['id'] + '.from_relay2':
+                chosen['workflow_variant'] = 'real_from_relay2'
             elif skill.real_sop and chosen['sop']['id'] == skill.real_sop['id'] + '.sim_manipulation':
                 chosen['workflow_variant'] = 'real_sim_manipulation'
             elif skill.real_sop and chosen['sop']['id'] == skill.real_sop['id'] + '.sim_navigation':

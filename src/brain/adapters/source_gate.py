@@ -5,7 +5,7 @@ from brain.adapters.http_client import HttpClient, HttpContractError
 from brain.adapters.execution import BodyAdapter, interpret_observation, _unconfirmed
 from contracts.body_control import ControlError
 from contracts.submission import submission_refusal, refusal_observation
-from contracts.vla import NATIVE_OPERATIONS, validate_evidence, manual_holding_assumed, visual_arm_grasp
+from contracts.vla import NATIVE_OPERATIONS, validate_evidence, manual_holding_assumed, visual_grasp
 
 VERSION = 'g1/source-gate/v1'
 
@@ -148,6 +148,8 @@ class SourceGateBodyAdapter(SourceGateNavigationAdapter):
     def wait(self, command_id, request):
         if request['skill'] == 'navigate':
             return super().wait(command_id, request)
+        if request['skill'] == 'align_station':
+            return self.wait_completion(command_id, request)
         try:
             raw = self.vla.wait_task(command_id, timeout_sec=float(request.get('deadline_sec') or 30),
                 poll_interval_sec=float(request.get('poll_interval_sec') or .5),
@@ -170,7 +172,8 @@ class SourceGateBodyAdapter(SourceGateNavigationAdapter):
             if raw.get('state') not in {'running', 'waiting_result_confirmation'}:
                 raise ValueError('须等待 VLA 执行中或已暂停后才能提交效果证据')
             window = raw.get('execution_ready_at') if raw['state'] == 'running' else raw.get('verification_ready_at')
-            validate_evidence(body['operation'], body['object_id'], evidence, window)
+            validate_evidence(body['operation'], body['object_id'], evidence, window,
+                              hands_only=body.get('hands_only') is True)
             options = {'retain_pose': True} if request.get('_retain_open_pose') is True else {}
             raw = self.vla.finish(body['task_id'], command_id, evidence, authorization, **options)
         else:
@@ -276,7 +279,7 @@ class SourceGateBodyAdapter(SourceGateNavigationAdapter):
         if self._source_handoff_blocker(original) is not None:
             raise ControlError('HOLDING_UNCONFIRMED', '原抓取效果或停止结果未确认')
         result = (original.get('raw') or {}).get('result') or {}
-        if visual_arm_grasp(result.get('evidence')):
+        if visual_grasp(result.get('evidence')):
             if (original.get('evidence') or {}).get('supports') is not True or result.get('holding') != obj:
                 raise ControlError('HOLDING_UNCONFIRMED', '本任务双腕／双臂抓取效果尚未核验')
             return  # Verified task effect; no additional signed O6 holding gate before NAV.

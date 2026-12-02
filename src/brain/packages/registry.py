@@ -53,6 +53,11 @@ def reception_catalog(config, *, mock=False):
                              description='机器人已在冰箱前，从开门开始执行真机接待。',
                              constraints='现场确认冰箱作业姿态后开始；后续操控、核验和运送沿用真机接待。',
                              triggers=list(reception.FRIDGE_START_TRIGGERS)))
+        if any(step.kind == 'align_station' for step in skill.real_steps):
+            variants.append(dict(skill.real_sop, id=skill.real_sop['id'] + '.from_relay2',
+                                 description='双手握持后，从中转点 2 继续真机运送并放可乐。',
+                                 constraints='现场摆好两罐可乐并撤手，沿用双腕核验和真机运送。',
+                                 triggers=list(reception.RELAY2_START_TRIGGERS)))
         variants.append(dict(reception.SIM_NAVIGATION_SOP, id=skill.real_sop['id']+'.sim_navigation',
                              version=skill.real_sop['version']))
     return dict(SOPS, reception=primary), {"reception": tuple(variants)}, skill

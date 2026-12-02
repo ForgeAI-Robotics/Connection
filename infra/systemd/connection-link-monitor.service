@@ -1,0 +1,14 @@
+[Unit]
+Description=Connection server-to-robot link monitor (timestamped ping log, read-only)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/fq/workspace/Connection
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/fq/workspace/Connection/venv/core/bin/python -m ops.link_monitor
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

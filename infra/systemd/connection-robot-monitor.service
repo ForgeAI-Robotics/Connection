@@ -1,0 +1,14 @@
+[Unit]
+Description=Connection robot (NX) load and SONIC health monitor (read-only)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/fq/workspace/Connection
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/fq/workspace/Connection/venv/core/bin/python -m ops.robot_monitor
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

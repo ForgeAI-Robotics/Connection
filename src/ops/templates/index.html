@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FQPlanner 控制面板</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='panel.css') }}?v=24">
+  <link rel="stylesheet" href="{{ url_for('static', filename='panel.css') }}?v=29">
 </head>
 <body>
   <div class="app">
@@ -25,6 +25,11 @@
           <small>状态 · 输入通道 · 日志</small>
           <span id="brain-dots" class="dots"></span>
         </button>
+        <button type="button" class="layer" data-layer="monitor">
+          <span>检测层</span>
+          <small>链路 · 真机负载 · SONIC</small>
+          <span id="monitor-dots" class="dots"></span>
+        </button>
         <button type="button" class="layer" data-layer="environment">
           <span>运行环境</span>
           <small>SIMPLE 仿真 · 真机</small>
@@ -42,6 +47,62 @@
           <span id="layer-count"></span>
         </div>
         <p id="layer-hint" class="hint layer-hint"></p>
+        <section id="link-panel" class="link-panel" aria-label="服务器到真机链路">
+          <div class="link-head">
+            <span class="link-title">服务器 → 真机链路</span>
+            <span id="link-badge" class="badge">检查中</span>
+            <span id="link-now" class="link-now"></span>
+            <span id="link-path" class="hint link-path"></span>
+          </div>
+          <div class="link-body">
+            <div>
+              <svg id="link-chart" class="link-chart" viewBox="0 0 600 100" preserveAspectRatio="none" role="img" aria-label="最近 5 分钟往返延迟"></svg>
+              <p class="hint link-legend">最近 5 分钟往返延迟（纵轴压缩）· 黄虚线 200 ms · 红虚线 500 ms（超过即 VLA 安全心跳判定链路丢失）· 顶部红线 = 丢包</p>
+            </div>
+            <table id="link-stats" class="link-stats"></table>
+          </div>
+          <div id="link-wifi" class="hint link-line"></div>
+          <div id="link-events" class="link-events"></div>
+        </section>
+        <section id="robot-panel" class="link-panel" aria-label="真机负载与 SONIC">
+          <div class="link-head">
+            <span class="link-title">真机负载 · SONIC</span>
+            <span id="robot-badge" class="badge">检查中</span>
+            <span id="robot-now" class="link-now"></span>
+            <span id="robot-path" class="hint link-path"></span>
+          </div>
+          <div id="robot-session" class="hint link-line"></div>
+          <div id="robot-check" class="robot-check" aria-label="站立前检查"></div>
+          <div class="link-body">
+            <div class="robot-charts">
+              <div>
+                <svg id="robot-load-chart" class="link-chart robot-chart" viewBox="0 0 600 100" preserveAspectRatio="none" role="img" aria-label="最近 10 分钟 NX 负载"></svg>
+                <p class="hint link-legend">NX 1 分钟负载，最近 10 分钟 · 黄虚线 = 8（8 核跑满）</p>
+              </div>
+              <div>
+                <svg id="robot-motor-chart" class="link-chart robot-chart" viewBox="0 0 600 100" preserveAspectRatio="none" role="img" aria-label="最近 10 分钟电机最高温度"></svg>
+                <p class="hint link-legend">电机最高温度（和语音播报同源），最近 10 分钟 · 黄虚线 / 红虚线 = SONIC 热保护的外壳 / 线圈阈值</p>
+              </div>
+              <div>
+                <svg id="robot-state-chart" class="link-chart robot-chart" viewBox="0 0 600 100" preserveAspectRatio="none" role="img" aria-label="最近 10 分钟 SONIC 电机状态延迟"></svg>
+                <p class="hint link-legend">SONIC 电机状态延迟，最近 10 分钟（纵轴压缩）· 蓝线 = 控制循环 · 红竖线 = 冻结指令 · 黄虚线 50 ms（超过即冻结）· 红虚线 500 ms</p>
+              </div>
+            </div>
+            <table id="robot-stats" class="link-stats"></table>
+          </div>
+          <div class="robot-net-row">
+            <svg id="robot-net-chart" class="link-chart robot-chart" viewBox="0 0 600 100" preserveAspectRatio="none" role="img" aria-label="最近 10 分钟机身内部网收包"></svg>
+            <p class="hint link-legend">机身内部网每 0.1 秒最少收包数，最近 10 分钟 · 向下的缺口 = 那一刻到达 NX 的数据变少（底层少发或内部网丢失）· 黄虚线 = 平时的一半 · 红竖线 = NX 丢包</p>
+          </div>
+          <div id="robot-net" class="hint link-line"></div>
+          <div id="robot-top" class="hint link-line"></div>
+          <div id="robot-events" class="link-events"></div>
+          <div id="robot-incidents" class="hint link-line"></div>
+          <details class="robot-history" open>
+            <summary>历次运行（每次 SONIC 结束自动记一行，长期保存在 logs/robot_monitor/sessions.jsonl；标“回溯”的是从机器人日志补算的）</summary>
+            <div class="robot-history-wrap"><table id="robot-sessions" class="link-stats robot-sessions"></table></div>
+          </details>
+        </section>
         <section id="execution-settings" class="execution-settings" hidden>
           <div class="execution-toolbar">
             <span class="execution-label">环境</span>
@@ -106,7 +167,7 @@
     </div>
   </div>
   <script id="initial-services" type="application/json">{{ bootstrap|tojson }}</script>
-  <script src="{{ url_for('static', filename='panel.js') }}?v=29"></script>
+  <script src="{{ url_for('static', filename='panel.js') }}?v=39"></script>
   <script src="{{ url_for('static', filename='execution.js') }}?v=4"></script>
 </body>
 </html>

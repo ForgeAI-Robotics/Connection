@@ -52,7 +52,7 @@
 
 本地交付 `/home/fq/workspace/sonic_wbc/g1_brain_vla_bridge/大脑调用接口.md` 与 contracts/direct_vla_v1.json 的修订为 20261028-direct-v1，业务版本 fq/reception-lan/v1。大脑选择 VLA 来源并确认实际生效后，直接 POST `/v1/vla/tasks`；不调用 NAV/VLA prepare、网关 permits、native/O6 操作，不检查模型、相机、身体模式和双手就绪。具体执行条件由 VLA 内部检查并通过原任务回报。大脑规划目录表示已接入的动作种类，不代表远端已经在线或允许真机动作。
 
-请求只发送 contract_version、task_id、command_id、operation、object_id、target_area；operation 支持 open_fridge／grasp_cola；2026-11-11源码增加接待SOP内的close_fridge，见[生成关门](#close-fridge-generated)。原 Runtime 请求和导航业务关联仍保留在本地账本，不携带 control、旧授权会话、worksite_evidence 或 navigation_proof。连续操控保持 vla 选通；切源只在下一条真实命令派发时进行，不因 finish 或查询自动执行下一步。网关字段及原请求查询规则见[接收源开关](接口说明_机器人统一网关.md#sonic-接收源开关source_gate)。
+基础请求发送 contract_version、task_id、command_id、operation、object_id、target_area。开门、抓取和关门沿原入口；运送精调和精调后放置见[两种请求](#place-cola-replay)。原 Runtime 请求和导航业务关联保留在本地账本。连续操控保持 vla 选通，切源由下一条真实命令的派发触发。网关字段及原请求查询规则见[接收源开关](接口说明_机器人统一网关.md#sonic-接收源开关source_gate)。
 
 VLA 查询、pause、finish、cancel 继续使用原 `/v1/vla/tasks/{command_id}` 路径族。任务调用使用 body_control.vla_token_env（空值沿用 token_env）；finish 使用原请求级 verifier Bearer，不写入任务账本。2026-10-29 新增 running-finish 扩展：在 running／waiting_result_confirmation 一次提交真实人工完成确认，VLA 内部暂停与收尾，大脑后台查询并核验后自动推进；旧未请求自动推进的 pause／finish 接口保留原语义。开门要求门打开且稳定、双手离门；抓取要求物体在手且 clear_of_fridge=true，不用手指闭合或程序退出冒充效果。大脑不发送 SONIC START／STOP 或 Planner 恢复命令；本轮不改 VLA 收尾策略，STOP 与实际姿态影响留待执行端对齐和真机验证。
 
@@ -371,11 +371,19 @@ RecordedCloseWorker复用原fridge启动器、相机／reset准备、任务生�
 正式close_fridge继续要求本任务抓取及持物登记。旧生成关门执行器和本机关门生成入口已移除，原生成资产只保留为失败诊断证据。源端独立回放在迁移前已存在；此前“源端仅有生成框架”的来源说明不完整，已在[来源与替换验证](多端联调_操控与抓取.md#close-fridge-recorded-source-20261113)纠正。源码及离线通过不代表运行实例已加载或关门转身根因已实机消除；本次未重启服务、未触发机器人动作。
 
 <a id="place-cola-replay"></a>
-### 到达 1 号桌后回放放可乐
+### 运送精调与放可乐
 
-`place_cola` 沿用 direct-v1 六字段，目标为 `table_1`，物体为 `cola_can_1`。大脑持有本任务的 1 号桌到达与停止核验，VLA 核对同任务的抓取记录和持物。站位使用导航停下的位置。
+`align_station` 使用 direct-v1 六字段，目标为 `relay_2`，物体为 `cola_can_1`。VLA 核对同任务的抓取与持物，沿原 Harness 对齐并保持双手目标。成功回执包含精调 run ID、已接受的位姿、持物和原退出事实。大脑核验回执与发布通路释放后切回导航。
+
+真机接待 v5 使用 `POST /v1/vla/tasks/place-aligned`，提交 `operation=place_cola`、`target_area=table_1`、`object_id=cola_can_1`、`align_before_place=true` 和原身份字段。VLA 在同一条命令内精调通过后进入原放置回放。原 `/v1/vla/tasks` 的 `place_cola` 供保存的旧流程使用，沿用导航停下的位置。
+
+两处的精调中心读取 NAV `alignment-snapshot` 已登记的原位姿，分别为 `relay_2` 和 `table_1`。位置半径均复用持物关门的 8 cm，朝向均复用原 ±10°。开门仍使用 5 cm。精调沿用开关冰箱的定位验证、身体发布、取消和收尾。1 号桌半径变更由新任务 worker 加载。
 
 G1_2 使用 `config/g1_tasks/fridge_harness.json` 的 `place_cola.replay`，选取源数据集 `data/g1_2_place_cola_o6_dual_threecam_v1` 的 episode 0。沿用回放器原 3 秒过渡，随后按源时间戳以 50 Hz 发布 586 帧录制中的身体 Token 与双 O6 目标。录制跨度 19.5 秒。任务沿原发布、取消和退出核验链。回放结束后原 `finish` 接受现场确认可乐已放稳、手已松开且双手撤离。收尾 PASS 后清除持物记录。
+
+中转点 2 版首步使用 `POST /v1/vla/tasks/grasp-hands`，传入原 direct-v1 六字段及 `hands_only=true`，业务为 `grasp_cola`，目标为 `operator_load`，沿用原接待持物标识。VLA 通过现有 O6 接收器按顺序执行已标定的张开和握持手型，保持 SONIC 当前输入源。复用原双腕画面、VLM 判据和 finish 接口，使用 `fq/vla-grasp-cola-wrist-hands-only/v1` 绑定原命令。原位握持只消费双腕效果，身体停止字段保留为未测。finish 核验成功后 O6 保持闭合目标，原任务持物供精调和放置使用。
+
+中转点 2 版人工跳过握持后，1 号桌精调放置可收到同任务 `operator_holding`，记录人工来源、时间、物体和原握持命令。VLA 使用这份人工确认作为持物来源，精调、放置的现有执行准入与效果核验照常进行。原握持命令的执行结果照原样保留。
 
 <a id="close-fridge-test"></a>
 ### 单独测试关冰箱（2026-11-12）

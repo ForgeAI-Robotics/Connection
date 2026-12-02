@@ -70,8 +70,8 @@ class CloseReceptionTests(unittest.TestCase):
         self.assertEqual(len(self.nav.posts), 5)
         self.assertEqual(self.vla.finish_posts, 3)
         self.assertEqual(self.vla.posts[-1]['target_area'], 'table_1')
-        self.assertEqual([p['source'] for p in self.gate.puts], ['vla', 'navigation', 'vla'])
-        self.assertEqual(len({p['command_id'] for p in self.vla.posts}), 4)
+        self.assertEqual([p['source'] for p in self.gate.puts], ['vla', 'navigation', 'vla', 'navigation', 'vla'])
+        self.assertEqual(len({p['command_id'] for p in self.vla.posts}), 5)
         self.assertFalse(svc.runtime.apply_door_observation(old_context, result, authorization='Bearer test-only'))
         self.assertEqual(self.vla.finish_posts, 3)
         self.assertTrue(finish_fixture.RunningFinishTests.finish(self, svc, 'place_cola')['accepted'])
@@ -93,7 +93,7 @@ class CloseReceptionTests(unittest.TestCase):
             self.complete(svc)
         self.assertEqual(svc.runtime.record['phase'], 'NAVIGATING_TO_TABLE1')
         self.assertEqual(svc.runtime.state, 'recovery_required')
-        self.assertEqual(self.vla.posts[-1]['operation'], 'close_fridge')
+        self.assertEqual(self.vla.posts[-1]['operation'], 'align_station')
 
     def test_simulated_navigation_cannot_dispatch_real_placement(self):
         svc = finish_fixture.RunningFinishTests.service(self, simulated=True, with_close=True)
@@ -135,7 +135,7 @@ class CloseReceptionTests(unittest.TestCase):
         definition = load_skill(path=BASELINE_PATH.with_name('reception_single_can_v2.yaml')).definition
         definition['real_workflow']['sop']['version'] = '2'
         definition['real_workflow']['steps'] = [s for s in definition['real_workflow']['steps']
-                                               if s['action'] not in {'close_fridge', 'place_cola'}]
+                                               if s['action'] not in {'close_fridge', 'place_cola', 'align_station'}]
         old = compile_skill(definition).snapshot()
         self.assertNotIn('close_fridge', [s.kind for s in from_snapshot(old).real_steps])
 

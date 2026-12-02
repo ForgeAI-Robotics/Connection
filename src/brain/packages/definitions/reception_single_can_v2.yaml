@@ -110,9 +110,9 @@ steps:
 real_workflow:
   sop:
     id: reception.fridge_pick
-    version: "4"
-    description: "真机接待：导航到冰箱前，开门、抓取可乐并核验，精调站位后关冰箱并核验，再经中转点 1、2、3 到 1 号桌放可乐。"
-    constraints: "单罐 cola_can_1；关门精调由操控端执行，确认到达 1 号桌后回放放可乐录制轨迹。各次操控均需独立效果确认。"
+    version: "5"
+    description: "真机接待：冰箱开门、抓取可乐、精调关门，经三个中转点运送，最后精调站位并放可乐。"
+    constraints: "单罐 cola_can_1；中转点 2 和 1 号桌由导航到位并站稳，操控端精调位置和朝向。"
   steps:
     - id: NAVIGATING_TO_FRIDGE
       action: navigate
@@ -156,6 +156,13 @@ real_workflow:
       point: relay2
       command_prefix: nav-relay2
       timeout_sec: 900
+    - id: VLA_ALIGN_RELAY2
+      action: align_station
+      object_id: cola_can_1
+      after_navigation: NAVIGATING_TO_RELAY2
+      command_prefix: vla-align-relay2
+      timeout_sec: 600
+      display_name: 精调中转点 2 站位
     - id: LATERAL_TO_RELAY3
       action: navigate
       point: relay3

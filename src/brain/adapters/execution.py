@@ -351,6 +351,8 @@ def _identity_ok(command_id, raw, request, result) -> bool:
             return False
         if skill in NATIVE_OPERATIONS and raw.get('target_area') != body.get('target_area'):
             return False
+        if (raw.get('hands_only') is True) != (body.get('hands_only') is True):
+            return False
         # Native nonterminal records carry the object at the top level.
         if (result.get('object_id') or (raw.get('object_id') if skill in NATIVE_OPERATIONS else None)) != body.get("object_id"):
             return False
@@ -383,6 +385,14 @@ def _effect_supported(skill, result, body, *, simulated=False) -> bool:
         return result.get("success") is True
     object_id = body.get("object_id")
     evidence = result.get("evidence") if isinstance(result.get("evidence"), dict) else {}
+    if skill == 'align_station':
+        pose = evidence.get('accepted_pose')
+        return (not simulated and result.get('success') is True
+                and result.get('evidence_level') == evidence.get('source') == 'harness'
+                and result.get('holding') == object_id
+                and isinstance(evidence.get('run_id'), str) and bool(evidence['run_id'])
+                and isinstance(pose, dict) and pose.get('valid') is True
+                and pose.get('target_id') == body.get('target_area'))
     placed = (result.get('object_grasped') is False and result.get('object_at_target') is True
               and result.get('released') is True
               and 'holding' in result and result['holding'] is None)
@@ -400,7 +410,8 @@ def _effect_supported(skill, result, body, *, simulated=False) -> bool:
             return (result.get('object_grasped') is True and result.get('holding') == object_id
                     and result.get('clear_of_fridge') is True)
         try:
-            validate_evidence(skill, object_id, evidence, body.get('_verification_ready_at'))
+            validate_evidence(skill, object_id, evidence, body.get('_verification_ready_at'),
+                              hands_only=body.get('hands_only') is True)
         except ValueError:
             return False
         if (result.get('success') is not True or result.get('effect_verified_by') != evidence['source']
@@ -524,12 +535,14 @@ def interpret_observation(command_id, raw, request, *, allow_simulated=False, co
             window = None  # Invalid completion evidence must not pass effect verification.
     effect = _effect_supported(skill, result, dict(body, _verification_ready_at=window),
                                simulated=simulated)
+    if skill == 'align_station':
+        effect = direct_vla and resources and effect
     if skill in NATIVE_OPERATIONS and (raw.get('simulated') is True or result.get('simulated') is True) and not simulated:
         effect = False
     supports = bool(effect and (stopped or retained_pose) and not hand_only and state == "succeeded")
     if hand_only:
         grade = "hand_state_only"
-    elif supports and skill in MANIPULATION_OPERATIONS:
+    elif supports and skill in MANIPULATION_OPERATIONS and skill != 'align_station':
         grade = "object"
     else:
         grade = level
@@ -539,6 +552,9 @@ def interpret_observation(command_id, raw, request, *, allow_simulated=False, co
             observed = datetime.fromisoformat(result['evidence']['observed_at'].replace('Z', '+00:00'))
             completed = datetime.fromisoformat(raw['completed_at'].replace('Z', '+00:00'))
             time_ok = time_ok and observed <= completed
+            if skill == 'align_station':
+                started = datetime.fromisoformat(raw['started_at'].replace('Z', '+00:00'))
+                time_ok = time_ok and started <= observed
         except (KeyError, TypeError, ValueError):
             time_ok = False
     evidence = {
@@ -556,7 +572,7 @@ def interpret_observation(command_id, raw, request, *, allow_simulated=False, co
         evidence.update(simulated=True, physical_execution=False)
     if retained_pose:
         evidence['retained_open_pose'] = True
-    if skill in NATIVE_OPERATIONS and not terminal and not allow_simulated:
+    if skill in NATIVE_OPERATIONS and skill != 'align_station' and not terminal and not allow_simulated:
         evidence['vla_confirmation'] = {
             'command_id': command_id, 'operation': skill, 'state': state,
             'pause_requested': raw.get('pause_requested') is True,

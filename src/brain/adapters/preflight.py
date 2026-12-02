@@ -36,7 +36,10 @@ def compare_navigation_contract(points, contract, version):
         for field in ('target_id', 'route_phase', 'motion_mode'):
             if point[field] != leg.get(field):
                 (warnings if metadata_optional else blockers).append(f'{name}：{field} 与导航声明不同。')
-        if leg.get('require_final_orientation') is not True:
+        # Independent NAV can omit the advertised terminal yaw for this command.
+        expected_yaw = point.get('require_final_orientation', True)
+        advertised_yaw = leg.get('require_final_orientation')
+        if advertised_yaw is not expected_yaw and not (independent and expected_yaw is False and advertised_yaw is True):
             (warnings if metadata_optional else blockers).append(f'{name}：最终朝向要求未对齐。')
         try:
             goal = leg['goal_xyt']
@@ -56,6 +59,7 @@ def compare_navigation_contract(points, contract, version):
 
 
 def reception_preflight(config, task, *, client_factory=DreamClient):
+    from brain.packages.reception import RELAY2_START_TRIGGERS
     from contracts.teaching import is_start
     if is_start(task):
         return {'ready': True, 'required': False, 'task_type': 'teaching', 'blockers': [], 'warnings': []}
@@ -68,11 +72,19 @@ def reception_preflight(config, task, *, client_factory=DreamClient):
         chosen = next((sop for sop in (sops['reception'], *variants['reception'])
                        if text in sop.get('triggers', ())), None)
         if chosen is None:
+            if text in RELAY2_START_TRIGGERS:
+                raise Rejected('当前 Skill 未登记中转点 2 版')
             report['warnings'] = ['尚未绑定明确的接待 SOP；本次未执行导航预检。']
             return report
         backend = select_backend(config, 'reception')
         report.update(task_type='reception', execution_backend=backend, skill_sha256=skill.snapshot()['sha256'])
         from_fridge = chosen['id'].endswith('.from_fridge')
+        from_relay2 = chosen['id'].endswith('.from_relay2')
+        if from_relay2:
+            from brain.adapters.source_gate import source_gate_enabled
+            report['workflow_variant'] = 'real_from_relay2'
+            if backend != 'reception_real' or not source_gate_enabled(config):
+                raise Rejected('中转点 2 版需要真机 source_gate 环境。')
         if from_fridge:
             from brain.adapters.source_gate import source_gate_enabled
             report['workflow_variant'] = 'real_from_fridge'
@@ -114,10 +126,15 @@ def reception_preflight(config, task, *, client_factory=DreamClient):
         points = skill.navigation_points
         if from_fridge:
             points = {s.key: s.navigation for s in skill.phases_from_fridge() if s.kind == 'navigate'}
+        elif from_relay2:
+            points = {s.key: s.navigation for s in skill.phases_from_relay2() if s.kind == 'navigate'}
         elif skill.real_steps:
             real_id = skill.real_sop['id']
             if chosen['id'] in {real_id, real_id + '.sim_manipulation'}:
-                points = {s.key: s.navigation for s in skill.phases(real=True) if s.kind == 'navigate'}
+                from brain.adapters.source_gate import source_gate_enabled
+                align = chosen['id'] == real_id and source_gate_enabled(config)
+                points = {s.key: s.navigation for s in skill.phases(real=True, delivery_alignment=align)
+                          if s.kind == 'navigate'}
         blocked, warnings = compare_navigation_contract(points, contract,
                                                         skill.definition['contract_version'])
         report['blockers'].extend(blocked)

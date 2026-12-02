@@ -33,6 +33,13 @@ from contracts.vla import NATIVE_OPERATIONS
 from contracts.vla_direct import o6_feedback_fault
 
 
+def _reception_delivery_skip_enabled(record):
+    return (record.get('execution_backend') == 'reception_real'
+            and (record.get('selection') or {}).get('workflow_variant') in {
+                'real', 'real_from_fridge', 'real_from_relay2'}
+            and ((record.get('execution_target') or {}).get('body_control') or {}).get('mode') == 'source_gate')
+
+
 _TRANSITIONS = {
     ("running", "submission_rejected"): "recovery_required",
     ("recovery_required", "submission_rejected"): "recovery_required",
@@ -149,7 +156,8 @@ def status_from_record(record, *, live_door_receipt=None) -> dict:
         previous = specs[index - 1] if index and spec.get('kind') == 'verify' else {}
         verification_label = None
         if record.get('package') == 'reception':
-            verification_label = _RECEPTION_VERIFICATION_LABELS.get(previous.get('kind'))
+            verification_label = (spec.get('display_name') if (previous.get('parameters') or {}).get('hands_only')
+                                  else _RECEPTION_VERIFICATION_LABELS.get(previous.get('kind')))
         elif auto_grasp and previous.get('kind') == 'grasp_cola':
             continue
         bucket = (record or {}).get("steps", {}).get(spec["step_id"]) or {}
@@ -292,6 +300,9 @@ def status_from_record(record, *, live_door_receipt=None) -> dict:
     can_skip = (state in {"running", "verifying", "waiting_human", "recovery_required", "paused"}
                 and not extension_name(record or {})
                 and current.get("kind") not in {None, "local", "verify"}
+                and (_reception_delivery_skip_enabled(record or {}) or
+                     (current.get('kind') != 'align_station'
+                      and (current.get('navigation') or {}).get('require_final_orientation') is not False))
                 and (record or {}).get("control_request") != "cancel"
                 and (not attempts or attempts[-1].get("verdict") != "PASS"))
     return {
@@ -1286,17 +1297,21 @@ class TaskRuntime:
             if any(rejection.get('action') == 'finish' and rejection.get('http_status') in {401, 403}
                    for rejection in attempt.get('effect_rejections') or []):
                 return None
-            return dict(task_id=self.record['task_id'], command_id=attempt['command_id'],
+            context = dict(task_id=self.record['task_id'], command_id=attempt['command_id'],
                         attempt_id=attempt['attempt_id'], revision=self.record['revision'],
                         vla_url=(self.record.get('execution_target') or {}).get('vla'),
                         execution_ready_at=confirmation['execution_ready_at'], options=deepcopy(options),
                         operation=step.kind, object_id=step.object_id)
+            if step.parameters.get('hands_only') is True:
+                context['hands_only'] = True
+            return context
 
     def apply_door_observation(self, context, result, *, authorization=''):
         """Record evidence on the original attempt, then use the existing finish intent."""
         from brain.adapters.door_verification import SCHEMA, VISUAL_CONTRACT, GRASP_SCHEMA, GRASP_CONTRACT, CLOSE_SCHEMA, CLOSE_CONTRACT
         from brain.adapters.vla_camera import timestamp
         from contracts.vla import validate_evidence
+        from contracts.vla import VISUAL_HANDS_GRASP_CONTRACT
         with self._exclusive():
             self._reload_locked()
             current = self.door_observation_context()
@@ -1304,7 +1319,9 @@ class TaskRuntime:
                 return False
             grasp = context.get('operation') == 'grasp_cola'
             close = context.get('operation') in {'close_fridge','close_fridge_test'}
-            expected_contract = GRASP_CONTRACT if grasp else CLOSE_CONTRACT if close else VISUAL_CONTRACT
+            hands_only = context.get('hands_only') is True
+            expected_contract = (VISUAL_HANDS_GRASP_CONTRACT if hands_only else
+                                 GRASP_CONTRACT if grasp else CLOSE_CONTRACT if close else VISUAL_CONTRACT)
             if not isinstance(result, dict) or result.get('schema') != (GRASP_SCHEMA if grasp else CLOSE_SCHEMA if close else SCHEMA):
                 raise Rejected('操控视觉核验结果合同不符')
             step = self._current_step()
@@ -1326,7 +1343,8 @@ class TaskRuntime:
             if (evidence.get('source') != 'visual_verifier' or (evidence.get('binding') or {}).get('task_id') != context['task_id']
                     or (evidence.get('binding') or {}).get('command_id') != context['command_id'] or evidence.get('visual_contract') != expected_contract):
                 raise Rejected('视觉证据不属于原操控命令')
-            validate_evidence(step.kind, attempt['request']['body']['object_id'], evidence, context['execution_ready_at'])
+            validate_evidence(step.kind, attempt['request']['body']['object_id'], evidence,
+                              context['execution_ready_at'], hands_only=hands_only)
             age = (datetime.now().astimezone() - timestamp(evidence['observed_at'])).total_seconds()
             if not 0 <= age <= context['options']['max_evidence_age_sec']:
                 return False
@@ -2233,9 +2251,16 @@ class TaskRuntime:
         )
 
     def _envelope(self, step, command_id: str) -> dict:
-        # After a skipped leg the operator has moved the robot. The proof still names the
-        # real DREAM command; VLA checks it against DREAM before taking the action port.
         request = self.policy.request(step, self.record["task_id"], command_id, self._last_command)
+        if step.kind in {'align_station', 'place_cola'} and _reception_delivery_skip_enabled(self.record):
+            arrival = self.phases[self._index(step.navigation_step_id)]
+            if self._manual_conditions(arrival):
+                request['body'].pop('navigation_proof', None)
+            grasp = next((phase for phase in self.phases if phase.parameters.get('hands_only') is True), None)
+            confirmed = self._manual_conditions(grasp) if grasp else None
+            if confirmed and (confirmed.get('assumed_effects') or {}).get('holding') == step.required_holding:
+                request['body']['operator_holding'] = dict(source='human_skip', task_id=confirmed['task_id'],
+                    command_id=confirmed['command_id'], holding=step.required_holding, at=confirmed['at'])
         if step.required_holding:
             for previous in reversed(self.phases[:self._index(step.step_id)]):
                 assumed = self._manual_conditions(previous)
@@ -2290,9 +2315,14 @@ class TaskRuntime:
             raise Rejected("新派发已关闭")
         if step.required_holding and self.record.get('holding') != step.required_holding:
             raise Rejected('后续运送需要已核验或本任务人工确认的持物记录')
-        if step.kind == 'place_cola' and (self._latest(step.navigation_step_id) or {}).get('verdict') != 'PASS':
-            raise Rejected('放可乐需要本任务已确认到达 1 号桌')
-        if step.kind == 'grasp_cola' and not any(
+        if step.kind in {'place_cola', 'align_station'}:
+            arrival_ok = (self._latest(step.navigation_step_id) or {}).get('verdict') == 'PASS'
+            if not arrival_ok and _reception_delivery_skip_enabled(self.record):
+                arrival_ok = bool(self._manual_conditions(self.phases[self._index(step.navigation_step_id)]))
+            if not arrival_ok:
+                raise Rejected('放可乐需要本任务已确认到达 1 号桌' if step.kind == 'place_cola'
+                               else '精调需要本任务已确认到达中转点 2')
+        if step.kind == 'grasp_cola' and step.parameters.get('hands_only') is not True and not any(
                 previous.kind == 'open_fridge' and previous.target_area == step.target_area
                 and ((self._latest(previous.step_id) or {}).get('verdict') == 'PASS'
                      or self._manual_conditions(previous))
