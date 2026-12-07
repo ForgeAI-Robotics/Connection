@@ -14,12 +14,21 @@ One SSH stream to the NX carries:
   as a dip), receive drops (NIC, UDP buffers, kernel backlog), and how long SONIC threads waited for a CPU.
   The 10 Hz part uses bash builtins only; the loop costs about 1 % of one NX core. The same lines are also
   appended on the NX to ``~/.cache/connection-robot-monitor/netrx-<date>.log`` (3 days kept), the only file
-  this monitor writes on the robot, so that a Wi-Fi outage cannot lose the record of a stall.
+  this monitor writes on the robot, so that a Wi-Fi outage cannot lose the record of a stall;
+* once a second, the Wi-Fi air interface and the camera stream: the dongle's own channel-busy and noise
+  readings, the interface byte counters, and the kernel's TCP statistics of the camera server connection
+  (unsent backlog, retransmits, round-trip time, time held back by the receiver window or the send buffer).
+  Two short processes a second (``ss`` and ``awk``).
 
 Files:
 * ``logs/<date>/robot/``: ``sonic_<session>.log``, the timestamped SONIC log copy (lines from before
-  the attach are marked ``replay``); ``load.log``, ``top.log``, ``motor.log``, ``netrx.log``; ``events.log``;
+  the attach are marked ``replay``); ``load.log``, ``top.log``, ``motor.log``, ``netrx.log``, ``wifi.log``; ``events.log``;
   ``incidents/<time>_damping/``, a snapshot saved automatically when SONIC latches damping;
+  ``temperature.log``: one line a minute (hottest casing and winding, battery reading, time since power-on)
+  and one line at each power-on (rest time since the last reading before it, first readings after it);
+* ``logs/robot_monitor/power_cycles.jsonl``: one record per robot power-on (NX boot): rest before it, first
+  readings, hottest casing/winding with motor and time, last reading. ``temperature_state.json`` holds the
+  current power-on until the next boot archives it;
 * ``logs/robot_monitor/sessions.jsonl``: one summary per SONIC run (long-term history);
 * ``logs/robot_monitor/status.json``: feeds the panel (``/api/robot``).
 
@@ -36,7 +45,7 @@ import tempfile
 import threading
 import time
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from ops.link_monitor import (KNOWN_HOSTS, DailyFile, _display_path, _fmt, _log_root,
@@ -45,6 +54,9 @@ from ops.link_monitor import (KNOWN_HOSTS, DailyFile, _display_path, _fmt, _log_
 SSH_CONTROL = os.environ.get("ROBOT_MONITOR_SSH_CONTROL", "/tmp/connection-robot-monitor-nx.sock")
 STATUS_NAME = "robot_monitor/status.json"
 SESSIONS_NAME = "robot_monitor/sessions.jsonl"
+TEMP_STATE_NAME = "robot_monitor/temperature_state.json"
+POWER_NAME = "robot_monitor/power_cycles.jsonl"
+TEMP_EVERY_S = 60.0   # temperature.log: one line a minute
 KEEP_S = 600
 FREEZE_MS = 50.0      # SONIC CommandSafety max_state_age (display mark)
 BIG_MS = 500.0        # display mark
@@ -59,6 +71,8 @@ NX_SCRIPT = r"""
 trap 'trap - EXIT PIPE HUP TERM; kill 0' EXIT PIPE HUP TERM
 L=/home/dev/sonic/gear_sonic_deploy/logs
 stamp_lines() { local line; while IFS= read -r line; do printf 'L %s %s\n' "$EPOCHREALTIME" "$line"; done; }
+# Once per connection: which NX boot this is and when it booted (power-on / rest record).
+printf 'B %s %s %s\n' "$EPOCHREALTIME" "$(cat /proc/sys/kernel/random/boot_id)" "$(awk '/^btime/{print $2}' /proc/stat)"
 sampler() {
   local pt=0 pi=0 busy t i u n s idle iow irq sirq st rest l1 l5 l15 avail tmax z v k sr
   while true; do
@@ -152,7 +166,38 @@ netwatch() {
     printf '%s\n' "$line" 2>/dev/null >> "$nd/netrx-$day.log"
   done
 }
-sampler & topper & netwatch &
+# Once a second: the robot's Wi-Fi air interface and the camera stream's TCP connection. Read-only.
+# Channel busy % and noise % are the dongle's own readings (rtl8852bu clm_ratio / nhm_ratio); byte counters come
+# from the interface; the camera numbers come from the kernel's TCP statistics for the camera server ports
+# (5555 full size, 5565 wireless): unsent backlog, bytes sent and retransmitted, round-trip time as TCP measures
+# it, and for how long the sender was held back by the receiver's window or by its own send buffer.
+airwatch() {
+  local W=/sys/class/net P=/proc/net/rtl8852bu ifc="" k v rest clm nhm rssi tx rx cam
+  while true; do
+    if [ -z "$ifc" ] || [ ! -d "$W/$ifc" ]; then ifc=""; for k in "$W"/wl*; do [ -d "$k" ] && ifc=${k##*/}; done; fi
+    clm=-; nhm=-; rssi=-; tx=-; rx=-
+    if [ -n "$ifc" ]; then
+      { while IFS=': ' read -r k v rest; do case "$k" in clm_ratio) clm=$v;; nhm_ratio) nhm=$v;; esac; done < "$P/$ifc/env_info"; } 2>/dev/null
+      { while IFS=': ' read -r k v rest; do [ "$k" = rssi ] && rssi=$v; done < "$P/$ifc/rx_signal"; } 2>/dev/null
+      read -r tx 2>/dev/null < "$W/$ifc/statistics/tx_bytes" || tx=-
+      read -r rx 2>/dev/null < "$W/$ifc/statistics/rx_bytes" || rx=-
+    fi
+    cam=$(ss -tin '( sport = :5555 or sport = :5565 )' 2>/dev/null | awk '
+      /^ESTAB/ {c++; q+=$3}
+      {for (i=1; i<=NF; i++) {
+         if ($i ~ /^bytes_sent:/) {split($i, a, ":"); s+=a[2]}
+         else if ($i ~ /^bytes_retrans:/) {split($i, a, ":"); r+=a[2]}
+         else if ($i ~ /^rtt:/) {split($i, a, "[:/]"); if (a[2]+0 > t) t=a[2]+0}
+         else if ($i ~ /^busy:/) {b+=substr($i, 6)+0}
+         else if ($i ~ /^rwnd_limited:/) {w+=substr($i, 14)+0}
+         else if ($i ~ /^sndbuf_limited:/) {u+=substr($i, 16)+0}
+      }}
+      END {printf "%d %d %.0f %.0f %.1f %.0f %.0f %.0f", c, q, s, r, t, b, w, u}')
+    printf 'A %s %s %s %s %s %s %s %s\n' "$EPOCHREALTIME" "${ifc:--}" "$clm" "$nhm" "$rssi" "$tx" "$rx" "${cam:-0 0 0 0 0 0 0 0}"
+    sleep 1
+  done
+}
+sampler & topper & netwatch & airwatch &
 # Motor temperatures: the same read-only observer the temperature voice bridge uses (bridge.py OBSERVER),
 # printing every 2 s like the voice. Restarted if it exits; killed with the group when SSH drops.
 OBS=/home/dev/sonic/current/gear_sonic_deploy/target/release/safety_telemetry_observer
@@ -227,7 +272,11 @@ EVENTS = DailyFile("events.log", "robot")
 LOAD = DailyFile("load.log", "robot")
 TOP = DailyFile("top.log", "robot")
 MOTOR = DailyFile("motor.log", "robot")
+TEMPERATURE = DailyFile("temperature.log", "robot")
 NETRX = DailyFile("netrx.log", "robot")
+AIR = DailyFile("wifi.log", "robot")
+AIR_KEYS = ("ifc", "clm", "nhm", "rssi", "tx", "rx", "conns", "sendq", "sent", "retrans", "rtt", "busy", "rwnd",
+            "sndbuf")
 NET_KEEP_S = 600.0
 NET_LOOKBACK_S = 15.0  # SONIC writes its log in batches, so a stall line can arrive several seconds late
 NET_DIP = 0.85         # event/display mark only: a 100 ms slot with under 85 % of the usual packets is a gap
@@ -239,6 +288,44 @@ NET_DROP_KEYS = (("eth_drop", "网口"), ("udp_rcvbuf", "UDP 缓冲区满"), ("u
 
 def status_path() -> Path:
     return _log_root() / STATUS_NAME
+
+
+RE_MOTOR_LINE = re.compile(r"^(\S+ \S+) 电机最高 .*?外壳最高 (-?\d+)C（([^）]*)）\| 线圈最高 (-?\d+)C（([^）]*)）\| 电量 (\S+)")
+
+
+def _clock(ts) -> str:
+    return datetime.fromtimestamp(ts).strftime("%m-%d %H:%M") if ts else "?"
+
+
+def _span(seconds) -> str:
+    if seconds is None:
+        return "?"
+    hours, minutes = divmod(int(seconds) // 60, 60)
+    return f"{hours} 小时 {minutes} 分" if hours else f"{minutes} 分"
+
+
+def _logged_readings(start: float, end: float) -> list:
+    """Readings from motor.log between start and end (the monitor may start after the robot did)."""
+    rows, day = [], datetime.fromtimestamp(start).date()
+    while day <= datetime.fromtimestamp(end).date():
+        try:
+            lines = MOTOR.path(day.strftime("%Y-%m-%d")).read_text(encoding="utf-8", errors="replace").splitlines()
+        except FileNotFoundError:
+            lines = []
+        for line in lines:
+            m = RE_MOTOR_LINE.match(line)
+            if not m:
+                continue
+            try:
+                at = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S.%f").timestamp()
+            except ValueError:
+                continue
+            if start <= at < end:
+                rows.append({"at": at, "casing": int(m.group(2)), "casing_motor": m.group(3),
+                             "winding": int(m.group(4)), "winding_motor": m.group(5), "battery_raw": None,
+                             "soc": m.group(6), "sonic": None})
+        day += timedelta(days=1)
+    return rows
 
 
 def sessions_path() -> Path:
@@ -328,6 +415,8 @@ class RobotMonitor:
         self.net = deque()           # (t, row) once a second: internal-Ethernet packets, drops, SONIC thread waits
         self.net_prev = None
         self.net_dip_at = 0.0
+        self.air = deque()           # (t, row) once a second: Wi-Fi air interface and camera stream
+        self.air_prev = None
         self.events = deque(maxlen=30)
         self.sonic_running = None
         self.motor = None            # latest SAFETY_TELEMETRY
@@ -339,6 +428,9 @@ class RobotMonitor:
         self.sessions = deque(maxlen=12)
         self.incidents = deque(maxlen=10)
         self._load_history()
+        self.power = self._load_power()   # current power-on (NX boot) temperature record
+        self.temp_written = 0.0
+        self.temp_saved = 0.0
 
     def _load_history(self) -> None:
         try:
@@ -424,6 +516,10 @@ class RobotMonitor:
             self._motor(ts, rest)
         elif kind == "N":
             self._netrx(ts, rest.split())
+        elif kind == "A":
+            self._air(ts, rest.split())
+        elif kind == "B":
+            self._boot(ts, rest.split())
 
     def _attach(self, ts: float, fields: list) -> None:
         if len(fields) < 3:
@@ -683,6 +779,87 @@ class RobotMonitor:
                     f"外壳最高 {info['casing_max']}（{info['casing_motor']}）| "
                     f"线圈最高 {info['winding_max']}（{info['winding_motor']}）| 电量 {info['soc']} | "
                     f"电机故障 {info['motor_faults']} | status={info['status']}", ts)
+        self._temperature(ts, f)
+
+    # ---------- long-term temperature record: one per power-on, one line a minute ----------
+    def _load_power(self) -> dict | None:
+        try:
+            return json.loads((_log_root() / TEMP_STATE_NAME).read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            return None
+
+    def _save_power(self) -> None:
+        path = _log_root() / TEMP_STATE_NAME
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.power, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+
+    def _boot(self, ts: float, f: list) -> None:
+        if len(f) < 2:
+            return
+        boot_id, boot = f[0], _num(f[1])
+        old = self.power
+        if old and old.get("boot_id") == boot_id:
+            return  # same power-on; the monitor only reconnected
+        if old and old.get("first"):
+            with (_log_root() / POWER_NAME).open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(old, ensure_ascii=False) + "\n")
+            last, pc, pw = old.get("last") or {}, old.get("peak_casing") or {}, old.get("peak_winding") or {}
+            self.event(f"上次开机（{_clock(old.get('boot'))}）的温度记录已归档：最后读数 {_clock(last.get('at'))}，"
+                       f"外壳最高 {pc.get('c')}°C（{pc.get('motor')}，{_clock(pc.get('at'))}），"
+                       f"线圈最高 {pw.get('c')}°C（{pw.get('motor')}，{_clock(pw.get('at'))}）", ts)
+        start = boot or ts
+        rows = _logged_readings(start - 3 * 86400, ts)
+        before = [r for r in rows if r["at"] < start]
+        prev_last = (old or {}).get("last") if old and old.get("first") else (before[-1] if before else None)
+        self.power = {"boot_id": boot_id, "boot": boot, "prev_last": prev_last, "rest_s": None,
+                      "first": None, "last": None, "peak_casing": None, "peak_winding": None}
+        for r in rows:
+            if r["at"] >= start:
+                self._track(r)
+        self._save_power()
+
+    def _track(self, r: dict) -> None:
+        p = self.power
+        p["last"] = r
+        if p["first"] is None:
+            p["first"] = r
+            prev = p.get("prev_last")
+            if prev and p.get("boot"):
+                p["rest_s"] = max(0.0, p["boot"] - prev["at"])
+            rest = (f"距上次最后读到温度（{_clock(prev['at'])}，当时外壳最高 {prev['casing']}°C、线圈最高 "
+                    f"{prev['winding']}°C）静置约 {_span(p['rest_s'])}" if p["rest_s"] is not None else "上次关机时间未知")
+            battery = f"，电池温度读数 {r['battery_raw']:.0f}" if r.get("battery_raw") is not None else ""
+            line = (f"开机（NX {_clock(p.get('boot'))} 启动）：{rest}；开机后第一次读数 外壳最高 {r['casing']}°C"
+                    f"（{r['casing_motor']}），线圈最高 {r['winding']}°C（{r['winding_motor']}）{battery}，电量 {r['soc']}")
+            TEMPERATURE.write(line, r["at"])
+            self.event(line, r["at"])
+        for key, field, motor in (("peak_casing", "casing", "casing_motor"), ("peak_winding", "winding", "winding_motor")):
+            if p[key] is None or r[field] > p[key]["c"]:
+                p[key] = {"c": r[field], "motor": r[motor], "at": r["at"]}
+
+    def _temperature(self, ts: float, f: dict) -> None:
+        casing, winding = _deg(f.get("casing_max")), _deg(f.get("winding_max"))
+        if self.power is None or casing is None or winding is None:
+            return
+        r = {"at": ts, "casing": casing, "casing_motor": f.get("casing_motor"), "winding": winding,
+             "winding_motor": f.get("winding_motor"), "battery_raw": _num(f.get("bms_temp_max_raw")),
+             "soc": f.get("soc"), "sonic": bool(self.sonic_running)}
+        self._track(r)
+        p = self.power
+        if ts - self.temp_written >= TEMP_EVERY_S:
+            self.temp_written = ts
+            up = _span(ts - p["boot"]) if p.get("boot") else "?"
+            battery = f"{r['battery_raw']:.0f}" if r["battery_raw"] is not None else "?"
+            pc, pw = p["peak_casing"], p["peak_winding"]
+            TEMPERATURE.write(f"外壳最高 {casing}°C（{r['casing_motor']}）| 线圈最高 {winding}°C（{r['winding_motor']}）| "
+                              f"电池温度读数 {battery} | 电量 {r['soc']} | 开机 {up} | SONIC {'运行' if r['sonic'] else '未运行'} | "
+                              f"本次开机最高 外壳 {pc['c']}°C（{pc['motor']}，{_clock(pc['at'])}）"
+                              f"线圈 {pw['c']}°C（{pw['motor']}，{_clock(pw['at'])}）", ts)
+        if ts - self.temp_saved >= TEMP_EVERY_S:
+            self.temp_saved = ts
+            self._save_power()
 
     # ---------- internal network and scheduling counters ----------
     def _netrx(self, ts: float, f: list) -> None:
@@ -756,6 +933,74 @@ class RobotMonitor:
         if last["pid"]:
             text += f"，SONIC 线程等 CPU 最长 {max(r['wait'] for r in rows)} ms/秒"
         return ["warn" if drops else "info", "内部网", text]
+
+    # ---------- Wi-Fi air interface and camera stream ----------
+    def _air(self, ts: float, f: list) -> None:
+        if len(f) < len(AIR_KEYS):
+            return
+        raw = {k: (f[i] if k == "ifc" else _num(f[i])) for i, k in enumerate(AIR_KEYS)}
+        prev, self.air_prev = self.air_prev, (ts, raw)
+        conns = int(raw["conns"] or 0)
+        row = {"ifc": raw["ifc"], "clm": raw["clm"], "nhm": raw["nhm"], "rssi": raw["rssi"], "conns": conns,
+               "backlog_kb": round((raw["sendq"] or 0) / 1024, 1), "rtt_ms": raw["rtt"] if conns else None,
+               "up_mbps": None, "down_mbps": None, "cam_mbps": None, "retrans_kb": None, "rwnd_ms": None,
+               "sndbuf_ms": None}
+        if prev and 0 < ts - prev[0] <= 5:
+            dt, old = ts - prev[0], prev[1]
+
+            def grown(key):  # counters start again from zero after a reconnect or a reboot
+                a, b = old[key], raw[key]
+                return None if a is None or b is None or b < a else b - a
+
+            def rate(key):
+                d = grown(key)
+                return None if d is None else round(d * 8 / dt / 1e6, 2)
+
+            row["up_mbps"], row["down_mbps"] = rate("tx"), rate("rx")
+            if conns and old["conns"] == raw["conns"]:
+                row["cam_mbps"] = rate("sent")
+                d = grown("retrans")
+                row["retrans_kb"] = None if d is None else round(d / 1024, 1)
+                row["rwnd_ms"], row["sndbuf_ms"] = grown("rwnd"), grown("sndbuf")
+        with self.lock:
+            self.air.append((ts, row))
+            while self.air and ts - self.air[0][0] > KEEP_S:
+                self.air.popleft()
+
+        def txt(v, digits=1):
+            return "—" if v is None else f"{v:.{digits}f}"
+
+        AIR.write(f"信道占用 {txt(row['clm'], 0)}% | 噪声 {txt(row['nhm'], 0)}% | 信号 {txt(row['rssi'], 0)} dBm | "
+                  f"上行 {txt(row['up_mbps'])} 下行 {txt(row['down_mbps'])} Mbit/s | 相机连接 {conns} 个，"
+                  f"发送 {txt(row['cam_mbps'])} Mbit/s，积压 {txt(row['backlog_kb'], 0)} KB，重传 {txt(row['retrans_kb'])} KB，"
+                  f"TCP 往返 {txt(row['rtt_ms'])} ms，这一秒被接收窗口限制 {txt(row['rwnd_ms'], 0)} ms、"
+                  f"被发送缓冲限制 {txt(row['sndbuf_ms'], 0)} ms", ts)
+
+    def _air_window(self, now: float) -> dict | None:
+        """Last 10 minutes of the Wi-Fi and camera stream samples for the panel. Called with the lock held."""
+        rows = [r for t, r in self.air if now - t <= KEEP_S]
+        if not rows:
+            return None
+
+        def vals(key):
+            return [r[key] for r in rows if r[key] is not None]
+
+        def avg(key):
+            v = vals(key)
+            return round(sum(v) / len(v), 1) if v else None
+
+        def top(key):
+            v = vals(key)
+            return round(max(v), 1) if v else None
+
+        def total(key):
+            v = vals(key)
+            return round(sum(v), 1) if v else None
+
+        return {"seconds": len(rows), "clm_avg": avg("clm"), "clm_max": top("clm"), "nhm_avg": avg("nhm"),
+                "up_avg": avg("up_mbps"), "cam_avg": avg("cam_mbps"), "backlog_avg": avg("backlog_kb"),
+                "backlog_max": top("backlog_kb"), "retrans_kb": total("retrans_kb"), "rtt_max": top("rtt_ms"),
+                "rwnd_ms": total("rwnd_ms"), "sndbuf_ms": total("sndbuf_ms")}
 
     # ---------- session summaries ----------
     def _close_session(self, reason: str, ts: float) -> None:
@@ -951,6 +1196,10 @@ class RobotMonitor:
                 "net_window": self._net_window(now),
                 "net_series": [[round(t - now, 1), r["rmin"], r["mmin"], r.get("drop_inc", 0)]
                                for t, r in self.net if now - t <= span],
+                "air": None if not self.air else {"at": self.air[-1][0], **self.air[-1][1]},
+                "air_window": self._air_window(now),
+                "air_series": [[round(t - now, 1), r["up_mbps"], r["backlog_kb"], r["clm"]]
+                               for t, r in self.air if now - t <= span],
                 "sessions": list(self.sessions)[-8:][::-1],
                 "incidents": list(self.incidents)[-5:][::-1],
                 "events": [[round(t, 3), text] for t, text in list(self.events)[-10:]],

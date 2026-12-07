@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FQPlanner 控制面板</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='panel.css') }}?v=29">
+  <link rel="stylesheet" href="{{ url_for('static', filename='panel.css') }}?v=31">
 </head>
 <body>
   <div class="app">
@@ -27,7 +27,7 @@
         </button>
         <button type="button" class="layer" data-layer="monitor">
           <span>检测层</span>
-          <small>链路 · 真机负载 · SONIC</small>
+          <small>服务器资源 · 链路 · 真机负载</small>
           <span id="monitor-dots" class="dots"></span>
         </button>
         <button type="button" class="layer" data-layer="environment">
@@ -47,6 +47,31 @@
           <span id="layer-count"></span>
         </div>
         <p id="layer-hint" class="hint layer-hint"></p>
+        <section id="server-panel" class="link-panel" aria-label="大脑服务器资源">
+          <div class="link-head">
+            <span class="link-title">大脑服务器资源</span>
+            <span id="server-badge" class="badge">检查中</span>
+            <span id="server-now" class="link-now"></span>
+            <span id="server-path" class="hint link-path"></span>
+          </div>
+          <div id="server-verdict" class="link-line server-verdict"></div>
+          <div class="robot-charts server-charts">
+            <div>
+              <svg id="server-threads-chart" class="link-chart robot-chart" viewBox="0 0 600 100" preserveAspectRatio="none" role="img" aria-label="每个 CPU 线程现在的忙碌程度"></svg>
+              <p id="server-threads-legend" class="hint link-legend"></p>
+            </div>
+            <div>
+              <svg id="server-cpu-chart" class="link-chart robot-chart" viewBox="0 0 600 100" preserveAspectRatio="none" role="img" aria-label="最近 10 分钟 CPU 忙碌程度"></svg>
+              <p id="server-cpu-legend" class="hint link-legend"></p>
+            </div>
+            <div>
+              <svg id="server-gpu-chart" class="link-chart robot-chart" viewBox="0 0 600 100" preserveAspectRatio="none" role="img" aria-label="最近 10 分钟 GPU 使用率和显存"></svg>
+              <p id="server-gpu-legend" class="hint link-legend"></p>
+            </div>
+          </div>
+          <div class="server-table-wrap"><table id="server-groups" class="link-stats server-groups"></table></div>
+          <div id="server-events" class="link-events"></div>
+        </section>
         <section id="link-panel" class="link-panel" aria-label="服务器到真机链路">
           <div class="link-head">
             <span class="link-title">服务器 → 真机链路</span>
@@ -62,6 +87,21 @@
             <table id="link-stats" class="link-stats"></table>
           </div>
           <div id="link-wifi" class="hint link-line"></div>
+          <div class="robot-charts air-charts">
+            <div>
+              <svg id="air-up-chart" class="link-chart robot-chart" viewBox="0 0 600 100" preserveAspectRatio="none" role="img" aria-label="最近 10 分钟真机无线上行流量"></svg>
+              <p id="air-up-legend" class="hint link-legend">真机无线上行流量，最近 10 分钟</p>
+            </div>
+            <div>
+              <svg id="air-backlog-chart" class="link-chart robot-chart" viewBox="0 0 600 100" preserveAspectRatio="none" role="img" aria-label="最近 10 分钟相机连接积压"></svg>
+              <p id="air-backlog-legend" class="hint link-legend">相机连接里还没发出去的积压，最近 10 分钟</p>
+            </div>
+            <div>
+              <svg id="air-busy-chart" class="link-chart robot-chart" viewBox="0 0 600 100" preserveAspectRatio="none" role="img" aria-label="最近 10 分钟信道占用比例"></svg>
+              <p class="hint link-legend">信道占用比例（真机网卡自己的读数），最近 10 分钟 · 图顶 = 100%</p>
+            </div>
+          </div>
+          <div id="link-air" class="hint link-line"></div>
           <div id="link-events" class="link-events"></div>
         </section>
         <section id="robot-panel" class="link-panel" aria-label="真机负载与 SONIC">
@@ -167,7 +207,7 @@
     </div>
   </div>
   <script id="initial-services" type="application/json">{{ bootstrap|tojson }}</script>
-  <script src="{{ url_for('static', filename='panel.js') }}?v=39"></script>
+  <script src="{{ url_for('static', filename='panel.js') }}?v=42"></script>
   <script src="{{ url_for('static', filename='execution.js') }}?v=4"></script>
 </body>
 </html>

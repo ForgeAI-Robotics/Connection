@@ -372,3 +372,21 @@ button.disabled:hover {
 .robot-net-row { margin-top: 8px; }
 .robot-net-row .robot-chart { height: 60px; }
 .workspace.monitor .robot-net-row .robot-chart { height: 80px; }
+.air-charts { margin-top: 8px; }
+
+/* Brain-server resource strip */
+.link-chart .rtt.alt { stroke: #b48cff; }
+.link-chart .bar { stroke: none; }
+.link-chart .bar.reserved { fill: var(--accent); }
+.link-chart .bar.fast { fill: #7f8ea8; }
+.link-chart .bar.slow { fill: #4a5670; }
+.server-charts { margin-top: 8px; }
+.server-verdict { color: var(--text); }
+.server-verdict.warn { color: var(--warn); }
+.server-table-wrap { margin-top: 8px; overflow-x: auto; }
+.server-groups { width: 100%; }
+.server-groups th, .server-groups td { text-align: left; }
+.server-groups td:nth-child(3), .server-groups td:nth-child(4), .server-groups th:nth-child(3), .server-groups th:nth-child(4) { text-align: right; }
+.server-groups tr > th:first-child { color: var(--text); font-weight: 500; max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
+.server-groups tr:first-child > th { color: var(--muted); }
+.server-groups .ours { color: var(--accent); }

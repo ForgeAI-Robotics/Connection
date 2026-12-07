@@ -139,6 +139,14 @@ def create_app(*, switch_pool=None):
         response.headers['Cache-Control'] = 'no-store'
         return response
 
+    @app.get('/api/server')
+    def api_server():
+        # Status file written by ops.server_monitor; display only.
+        from ops.server_monitor import read_status
+        response = jsonify(read_status())
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
     @app.get('/api/brain/diagnostics')
     @app.get('/api/brain/diagnostics/export')
     def brain_diagnostics():

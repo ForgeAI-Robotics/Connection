@@ -497,12 +497,12 @@ function render(full) {
   const brain = selectedLayer === "brain";
   const monitor = selectedLayer === "monitor";
   $("layer-title").textContent = {brain: "大脑层", environment: "运行环境", robot: "真机层", monitor: "检测层"}[selectedLayer];
-  $("layer-count").textContent = monitor ? "服务器到真机链路 · 真机负载与 SONIC" : brain ? `1 个大脑 · ${items.filter((item) => item.id !== "master").length} 个输入通道` : `${items.length} 个${environment ? "仿真" : "真机"}服务`;
+  $("layer-count").textContent = monitor ? "大脑服务器资源 · 服务器到真机链路 · 真机负载与 SONIC" : brain ? `1 个大脑 · ${items.filter((item) => item.id !== "master").length} 个输入通道` : `${items.length} 个${environment ? "仿真" : "真机"}服务`;
   $("layer-hint").textContent = {
     brain: "点击上方卡片查看对应服务的运行日志。",
     environment: "选择 SIMPLE 仿真或真机，应用后到任务网页开始测试。",
     robot: "VLA 启动：SSH 后同时准备接口（含两个模型加载）、相机和 O6，在运行的直接复用。停止 HTTP 保留相机和 O6；停止全部再停 O6，相机不停。导航与网关独立管理。",
-    monitor: "服务器上的常驻服务实时采集，只读，不参与任何判断；数据存在服务器 logs/<日期>/link/ 和 logs/<日期>/robot/。",
+    monitor: "服务器上的常驻服务实时采集，只读，不参与任何判断；数据存在服务器 logs/<日期>/server/、link/ 和 robot/。",
   }[selectedLayer];
   document.querySelector(".workspace").classList.toggle("environment", environment);
   document.querySelector(".workspace").classList.toggle("monitor", monitor);
@@ -511,6 +511,7 @@ function render(full) {
   $("tabs").hidden = brain || environment || monitor;
   document.querySelector(".workspace").classList.toggle("brain", brain);
   $("layer-hint").hidden = brain;
+  $("server-panel").hidden = !monitor;
   $("link-panel").hidden = !monitor;
   $("robot-panel").hidden = !monitor;
   renderCards($("cards"), items, full);
@@ -884,17 +885,168 @@ document.querySelectorAll(".layer").forEach((button) => {
   button.onclick = () => selectLayer(button.dataset.layer);
 });
 
+// Brain-server resource strip (ops.server_monitor). Display only; it gates nothing.
+let serverInFlight = false;
+const SERVER_STATE = {ok: ["预留线程空闲", "up"], busy: ["预留线程偏忙", "partial"], full: ["预留线程很忙", "down"],
+  starting: ["启动中", "busy"]};
+const SERVER_OWNER = {ours: "我们", other: "其他人", system: "系统", rest: ""};
+
+function serverPct(value) {
+  return value === null || value === undefined ? "—" : `${Math.round(value)}%`;
+}
+
+function renderServerCharts(data) {
+  const layout = data.layout || {};
+  const reserved = new Set(layout.reserved_list || []);
+  const slow = new Set(layout.slow_list || []);
+  const per = data.cpu?.per_cpu || [];
+  const y = (v) => (100 - Math.min(Math.max(v, 0), 100)).toFixed(1);
+  // One bar per CPU thread, in three groups: reserved for VLA, other fast threads, slow threads.
+  const kindOf = (i) => (reserved.has(i) ? "reserved" : slow.has(i) ? "slow" : "fast");
+  const gap = 14;
+  const groups = per.length ? new Set(per.map((_, i) => kindOf(i))).size : 1;
+  const width = (600 - gap * (groups - 1)) / Math.max(per.length, 1);
+  const bars = [
+    svgEl("line", {x1: 0, x2: 600, y1: y(data.busy_mark), y2: y(data.busy_mark), class: "ref spike"}),
+    svgEl("line", {x1: 0, x2: 600, y1: y(data.full_mark), y2: y(data.full_mark), class: "ref cutoff"}),
+  ];
+  let offset = 0;
+  per.forEach((v, i) => {
+    if (i && kindOf(i) !== kindOf(i - 1)) offset += gap;
+    const rect = svgEl("rect", {x: (offset + i * width + 1).toFixed(1), width: Math.max(width - 2, 1).toFixed(1),
+      y: y(v), height: (100 - y(v)).toFixed(1), class: `bar ${kindOf(i)}`});
+    const title = document.createElementNS(SVG_NS, "title");
+    title.textContent = `线程 ${i}：${Math.round(v)}%`;
+    rect.append(title);
+    bars.push(rect);
+  });
+  $("server-threads-chart").replaceChildren(...bars);
+  $("server-threads-legend").textContent = `每个线程现在的忙碌程度（共 ${layout.threads ?? "?"} 个线程，${layout.cores ?? "?"} 个物理核）· ` +
+    `左起：蓝 = 预留给 VLA 的线程 ${layout.reserved || "未设置"}，灰 = 其余快线程，深灰 = 慢线程 ${layout.slow || "无"} · 图顶 = 100%`;
+  const x = (t) => (600 + (t / 600) * 600).toFixed(1);
+  const cpuParts = [
+    svgEl("line", {x1: 0, x2: 600, y1: y(data.busy_mark), y2: y(data.busy_mark), class: "ref spike"}),
+    svgEl("line", {x1: 0, x2: 600, y1: y(data.full_mark), y2: y(data.full_mark), class: "ref cutoff"}),
+  ];
+  let total = "", res = "";
+  (data.series || []).forEach(([t, all, r]) => {
+    if (all !== null) total += `${total ? "L" : "M"}${x(t)} ${y(all)}`;
+    if (r !== null) res += `${res ? "L" : "M"}${x(t)} ${y(r)}`;
+  });
+  if (total) cpuParts.push(svgEl("path", {d: total, class: "rtt alt"}));
+  if (res) cpuParts.push(svgEl("path", {d: res, class: "rtt"}));
+  $("server-cpu-chart").replaceChildren(...cpuParts);
+  const w = data.window || {};
+  $("server-cpu-legend").textContent = `CPU 忙碌程度，最近 10 分钟 · 蓝线 = 预留线程（平均 ${serverPct(w.reserved_avg)}，最高 ${serverPct(w.reserved_max)}）· ` +
+    `紫线 = 全部线程（平均 ${serverPct(w.cpu_avg)}，最高 ${serverPct(w.cpu_max)}）· 黄 / 红虚线 = ${data.busy_mark}% / ${data.full_mark}%，只用于显示颜色`;
+  const gpuParts = [];
+  let util = "", mem = "";
+  (data.gpu_series || []).forEach(([t, u, m]) => {
+    if (u !== null) util += `${util ? "L" : "M"}${x(t)} ${y(u)}`;
+    if (m !== null) mem += `${mem ? "L" : "M"}${x(t)} ${y(m)}`;
+  });
+  if (mem) gpuParts.push(svgEl("path", {d: mem, class: "rtt alt"}));
+  if (util) gpuParts.push(svgEl("path", {d: util, class: "rtt"}));
+  $("server-gpu-chart").replaceChildren(...gpuParts);
+  $("server-gpu-legend").textContent = `GPU，最近 10 分钟 · 蓝线 = 使用率（平均 ${serverPct(w.gpu_avg)}，最高 ${serverPct(w.gpu_max)}）· 紫线 = 显存占用比例 · 图顶 = 100%`;
+}
+
+function renderServerGroups(groups) {
+  const head = document.createElement("tr");
+  for (const name of ["进程", "归属", "CPU（核）", "显存", "可以使用的线程", "能用预留线程"]) {
+    const th = document.createElement("th");
+    th.textContent = name;
+    head.append(th);
+  }
+  const rows = groups.map((g) => {
+    const tr = document.createElement("tr");
+    const rest = g.owner === "rest";
+    const cells = [
+      [g.label + (g.procs > 1 && !rest ? `（${g.procs} 个进程）` : ""), "th"],
+      [SERVER_OWNER[g.owner] ?? g.owner, "td"],
+      [g.cores.toFixed(1), "td"],
+      [g.gpu_mb >= 100 ? `${(g.gpu_mb / 1024).toFixed(1)} GB` : g.gpu_mb ? `${g.gpu_mb} MB` : "—", "td"],
+      [g.allowed || "—", "td"],
+      [!g.allowed ? "—" : g.on_reserved ? "能" : "不能", "td"],
+    ];
+    cells.forEach(([text, tag], index) => {
+      const cell = document.createElement(tag);
+      cell.textContent = text;
+      if (index === 5 && g.owner === "other" && g.on_reserved && g.cores >= 1) cell.className = "warn";
+      if (index === 1 && g.owner === "ours") cell.className = "ours";
+      tr.append(cell);
+    });
+    return tr;
+  });
+  $("server-groups").replaceChildren(head, ...rows);
+}
+
+function renderServer(data) {
+  const badge = $("server-badge");
+  if (!data.running) {
+    badge.textContent = "未运行";
+    badge.className = "badge down";
+    $("server-now").textContent = data.error || "";
+    $("server-verdict").textContent = "";
+    monitorDotState.server = "down";
+    renderMonitorDots();
+    return;
+  }
+  const [label, cls] = SERVER_STATE[data.state] || ["未知", "unknown"];
+  monitorDotState.server = cls;
+  renderMonitorDots();
+  badge.textContent = label;
+  badge.className = `badge ${cls}`;
+  const c = data.cpu || {}, m = data.mem || {}, g = data.gpu || {}, layout = data.layout || {};
+  const gpuText = g.available ?
+    `GPU ${serverPct(g.util)} · 显存 ${(g.mem_used_mb / 1024).toFixed(1)} / ${(g.mem_total_mb / 1024).toFixed(1)} GB · ${Math.round(g.temp_c)}°C` :
+    `GPU 未读取（${g.reason || "原因未知"}）`;
+  $("server-now").textContent = `${layout.cores} 核 ${layout.threads} 线程 · CPU 忙 ${serverPct(c.total)}（预留线程 ${serverPct(c.reserved)}，` +
+    `其余快线程 ${serverPct(c.fast_other)}，慢线程 ${serverPct(c.slow)}）· 负载 ${c.load?.[0]?.toFixed(1) ?? "—"} · ` +
+    `内存 ${m.used_gb ?? "—"} / ${m.total_gb ?? "—"} GB · ${gpuText}`;
+  $("server-path").textContent = `日志 ${data.log_dir}/`;
+  const others = data.others_on_reserved || [];
+  const vla = (data.groups || []).filter((row) => row.owner === "ours" && row.label.startsWith("VLA 模型"));
+  const vlaText = vla.length ? `VLA 模型进程可以使用的线程：${vla.map((row) => row.allowed || "未知").join(" / ")}。` : "VLA 模型进程未运行。";
+  const verdict = $("server-verdict");
+  verdict.className = `link-line server-verdict ${others.length ? "warn" : ""}`;
+  verdict.textContent = (others.length ?
+    `别人的任务可以使用预留线程 ${layout.reserved}：${others.map((o) => `${o.label} ${o.cores.toFixed(1)} 核`).join("、")}。` :
+    `预留线程 ${layout.reserved} 上没有别人的重任务（1 核以上）。`) + vlaText;
+  renderServerCharts(data);
+  renderServerGroups(data.groups || []);
+  const events = (data.events || []).slice().reverse().slice(0, 8);
+  $("server-events").replaceChildren(...events.map(([t, text]) => {
+    const div = document.createElement("div");
+    div.textContent = `${new Date(t * 1000).toLocaleTimeString("zh-CN", {hour12: false})} ${text}`;
+    return div;
+  }));
+}
+
+async function refreshServer() {
+  if (serverInFlight) return;
+  serverInFlight = true;
+  try {
+    const response = await fetch("/api/server", {signal: AbortSignal.timeout(3000)});
+    renderServer(await response.json());
+  } catch (error) {
+    renderServer({running: false, error: "服务器资源状态读取失败"});
+  } finally {
+    serverInFlight = false;
+  }
+}
+
 // Server-to-robot link strip (ops.link_monitor). Display only; it gates nothing.
 let linkInFlight = false;
 const LINK_STATE = {ok: ["正常", "up"], spiky: ["有抖动", "partial"], bad: ["有断续", "down"],
   down: ["不通", "down"], starting: ["启动中", "busy"]};
 const SVG_NS = "http://www.w3.org/2000/svg";
-const monitorDotState = {link: "unknown", robot: "unknown"};
+const monitorDotState = {server: "unknown", link: "unknown", robot: "unknown"};
 
 function renderMonitorDots() {
   const host = $("monitor-dots");
   if (!host) return;
-  host.replaceChildren(...[["link", "服务器到真机链路"], ["robot", "真机负载与 SONIC"]].map(([key, name]) => {
+  host.replaceChildren(...[["server", "大脑服务器资源"], ["link", "服务器到真机链路"], ["robot", "真机负载与 SONIC"]].map(([key, name]) => {
     const dot = document.createElement("span");
     dot.className = `dot ${monitorDotState[key]}`;
     dot.title = name;
@@ -1074,6 +1226,45 @@ function renderRobotCharts(data) {
   $("robot-net-chart").replaceChildren(...netParts);
 }
 
+// Robot Wi-Fi air interface and camera stream connection, once a second (ops.robot_monitor). Display only.
+function renderAir(a, w, series) {
+  const x = (t) => (600 + (t / 600) * 600).toFixed(1);
+  const draw = (id, index, floor) => {
+    const peak = Math.max(floor, ...series.map((row) => row[index] ?? 0));
+    let path = "";
+    let pen = false;
+    for (const row of series) {
+      const v = row[index];
+      if (v === null || v === undefined) {
+        pen = false;
+        continue;
+      }
+      path += `${pen ? "L" : "M"}${x(row[0])} ${(100 - 100 * Math.min(v, peak) / peak).toFixed(1)}`;
+      pen = true;
+    }
+    $(id).replaceChildren(...(path ? [svgEl("path", {d: path, class: "rtt"})] : []));
+    return Math.round(peak);
+  };
+  $("air-up-legend").textContent = `真机无线上行流量，最近 10 分钟 · 图顶 = ${draw("air-up-chart", 1, 40)} Mbit/s`;
+  $("air-backlog-legend").textContent = `相机连接里还没发出去的积压，最近 10 分钟 · 图顶 = ${draw("air-backlog-chart", 2, 512)} KB`;
+  draw("air-busy-chart", 3, 100);
+  if (!a || !w) {
+    $("link-air").textContent = "无线空口与相机推流：等待真机监测数据";
+    return;
+  }
+  const show = (v, digits = 0) => v === null || v === undefined ? "—" : Number(v).toFixed(digits);
+  const seconds = (ms) => ms === null || ms === undefined ? null : ms / 1000;
+  const age = Math.max(0, Math.round(Date.now() / 1000 - a.at));
+  const camera = a.conns ?
+    `相机 ${show(a.cam_mbps, 1)} Mbit/s，${a.conns} 路连接，积压 ${show(a.backlog_kb)} KB，TCP 往返 ${show(a.rtt_ms, 1)} ms` :
+    "相机没有在推流";
+  $("link-air").textContent = `无线空口：信道占用 ${show(a.clm)}% · 噪声 ${show(a.nhm)}% · 上行 ${show(a.up_mbps, 1)} Mbit/s（${camera}）· ` +
+    `最近 10 分钟：信道占用平均 ${show(w.clm_avg)}% / 最高 ${show(w.clm_max)}%，上行平均 ${show(w.up_avg, 1)} Mbit/s，` +
+    `积压平均 ${show(w.backlog_avg)} KB / 最大 ${show(w.backlog_max)} KB，重传 ${show(w.retrans_kb)} KB，` +
+    `发送被服务器接收窗口限制共 ${show(seconds(w.rwnd_ms), 1)} 秒、被发送缓冲限制共 ${show(seconds(w.sndbuf_ms), 1)} 秒 · ` +
+    `每秒一条，存 wifi.log · ${age} 秒前`;
+}
+
 function renderRobotNet(n, w) {
   if (!n || !w) {
     $("robot-net").textContent = "机身内部网：等待数据";
@@ -1119,6 +1310,7 @@ function renderRobot(data) {
     badge.className = "badge down";
     $("robot-now").textContent = data.error || "";
     monitorDotState.robot = "down";
+    renderAir(null, null, []);
     renderMonitorDots();
     return;
   }
@@ -1153,6 +1345,7 @@ function renderRobot(data) {
   }
   renderRobotCharts(data);
   renderRobotNet(data.net, data.net_window);
+  renderAir(data.air, data.air_window, data.air_series || []);
   renderRobotStats(data.windows);
   renderRobotCheck(data.checklist || []);
   renderRobotSessions(data.sessions || []);
@@ -1247,6 +1440,10 @@ loadLogs(true);
 refresh();
 refreshLink();
 refreshRobot();
+refreshServer();
+setInterval(() => {
+  if (!document.hidden) refreshServer();
+}, 2000);
 setInterval(() => {
   if (!document.hidden) refresh();
 }, 3000);

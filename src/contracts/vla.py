@@ -9,6 +9,7 @@ MANIPULATION_OPERATIONS = NATIVE_OPERATIONS | {'pick', 'place'}
 HOLDING_SCHEMA = 'g1/o6-holding-evidence/v1'
 VISUAL_ARM_GRASP_CONTRACT = 'fq/vla-grasp-cola-wrist-return-evidence/v2'
 VISUAL_HANDS_GRASP_CONTRACT = 'fq/vla-grasp-cola-wrist-hands-only/v1'
+VISUAL_PLACE_CONTRACT = 'fq/vla-place-cola-head-arm-evidence/v1'
 
 
 def visual_arm_grasp(evidence):
@@ -128,6 +129,15 @@ def validate_evidence(operation, object_id, evidence, ready_at, *, hands_only=Fa
         valid = (evidence.get('source') == 'operator_observation' and not evidence.get('visual_contract')
                  and evidence.get('object_at_target') is True and evidence.get('released') is True
                  and evidence.get('hands_clear_of_object') is True)
+        if evidence.get('visual_contract') == VISUAL_PLACE_CONTRACT:
+            # Same shape as close_fridge: head-camera verifier plus the original measured arm return.
+            arm = evidence.get('arm_return') or {}
+            valid = (evidence.get('source') == 'visual_verifier'
+                     and all(evidence.get(k) is True for k in
+                             ('object_at_target', 'released', 'hands_clear_of_object', 'arms_returned'))
+                     and isinstance(arm, dict) and arm.get('schema') == 'fq/vla-arm-return/v1'
+                     and arm.get('valid') is True and isinstance(arm.get('event_id'), str)
+                     and bool(arm['event_id']) and arm.get('return_dwell_s') == .8)
     else:
         valid = False
     if not valid:

@@ -1277,14 +1277,16 @@ class TaskRuntime:
             step = self._current_step()
             grasp = step is not None and step.kind == 'grasp_cola'
             close = step is not None and step.kind in {'close_fridge','close_fridge_test'}
+            place = step is not None and step.kind == 'place_cola'
             confirmation = self.record.get('vla_confirmation') or {}
             if (options.get('enabled') is not True
                     or (options.get('grasp_evidence_contract') != 'fq/vla-grasp-cola-wrist-return-evidence/v2' if grasp
                         else options.get('close_evidence_contract') != 'fq/vla-close-fridge-head-arm-evidence/v1' if close
+                        else options.get('place_evidence_contract') != 'fq/vla-place-cola-head-arm-evidence/v1' if place
                         else options.get('evidence_contract') != 'fq/vla-open-fridge-head-arm-evidence/v2')
                     or self.state != 'waiting_human'
                     or self.record.get('execution_backend') not in {'reception_real', 'reception_sim_navigation_real', 'body_real'}
-                    or not step or step.kind not in {'open_fridge','grasp_cola','close_fridge','close_fridge_test'}
+                    or not step or step.kind not in {'open_fridge','grasp_cola','close_fridge','close_fridge_test','place_cola'}
                     or self.record.get('control_request') or self.record.get('dispatch_closed')
                     or confirmation.get('state') != 'running' or confirmation.get('observation_error')
                     or not confirmation.get('execution_ready_at')):
@@ -1308,7 +1310,8 @@ class TaskRuntime:
 
     def apply_door_observation(self, context, result, *, authorization=''):
         """Record evidence on the original attempt, then use the existing finish intent."""
-        from brain.adapters.door_verification import SCHEMA, VISUAL_CONTRACT, GRASP_SCHEMA, GRASP_CONTRACT, CLOSE_SCHEMA, CLOSE_CONTRACT
+        from brain.adapters.door_verification import (SCHEMA, VISUAL_CONTRACT, GRASP_SCHEMA, GRASP_CONTRACT, CLOSE_SCHEMA,
+                                                      CLOSE_CONTRACT, PLACE_SCHEMA, PLACE_CONTRACT)
         from brain.adapters.vla_camera import timestamp
         from contracts.vla import validate_evidence
         from contracts.vla import VISUAL_HANDS_GRASP_CONTRACT
@@ -1319,10 +1322,13 @@ class TaskRuntime:
                 return False
             grasp = context.get('operation') == 'grasp_cola'
             close = context.get('operation') in {'close_fridge','close_fridge_test'}
+            place = context.get('operation') == 'place_cola'
             hands_only = context.get('hands_only') is True
             expected_contract = (VISUAL_HANDS_GRASP_CONTRACT if hands_only else
-                                 GRASP_CONTRACT if grasp else CLOSE_CONTRACT if close else VISUAL_CONTRACT)
-            if not isinstance(result, dict) or result.get('schema') != (GRASP_SCHEMA if grasp else CLOSE_SCHEMA if close else SCHEMA):
+                                 GRASP_CONTRACT if grasp else CLOSE_CONTRACT if close
+                                 else PLACE_CONTRACT if place else VISUAL_CONTRACT)
+            if not isinstance(result, dict) or result.get('schema') != (GRASP_SCHEMA if grasp else CLOSE_SCHEMA if close
+                                                                        else PLACE_SCHEMA if place else SCHEMA):
                 raise Rejected('操控视觉核验结果合同不符')
             step = self._current_step()
             attempt = self._latest(step.step_id)
