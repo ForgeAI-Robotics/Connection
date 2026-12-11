@@ -23,7 +23,7 @@ class FridgeDefinitionTests(unittest.TestCase):
         actions = [s for s in steps if s.kind not in {'local', 'verify'}]
         self.assertEqual([s.kind for s in actions],
                          ['navigate', 'open_fridge', 'grasp_cola', 'close_fridge', 'navigate',
-                          'navigate', 'align_station', 'navigate', 'navigate', 'place_cola'])
+                          'navigate', 'navigate', 'navigate', 'place_cola'])
         self.assertEqual([s.key for s in actions if s.kind == 'navigate'],
                          ['table2','relay1','relay2','relay3','table1'])
         self.assertEqual(actions[0].navigation, self.skill.navigation_points['table2'])

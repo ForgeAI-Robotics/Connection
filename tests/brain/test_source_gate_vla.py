@@ -238,17 +238,12 @@ class DirectVlaTests(unittest.TestCase):
                 operations += ('place_cola',)
             for operation in operations:
                 if operation == 'place_cola' and skip_delivery_failures:
-                    for step_id in ('NAVIGATING_TO_RELAY2', 'VLA_ALIGN_RELAY2', 'NAVIGATING_TO_TABLE1'):
+                    for step_id in ('NAVIGATING_TO_RELAY2', 'NAVIGATING_TO_TABLE1'):
                         self.assertEqual(rt.record['phase'], step_id)
                         self.assertEqual(rt.state, 'recovery_required', rt.public_status())
                         self.assertTrue(rt.public_status()['can_skip'])
                         rt.skip_current(step_id=step_id)
                         rt.drive()
-                elif operation == 'place_cola' and alignment != 'succeeded':
-                    self.assertEqual(rt.record['phase'], 'VLA_ALIGN_RELAY2')
-                    self.assertEqual(rt.state, 'recovery_required', rt.public_status())
-                    self.assertTrue(rt.public_status()['can_skip'])
-                    return service
                 self.assertEqual(rt.state,'waiting_human',rt.public_status())
                 cid=rt.record['open_command_id']
                 service.vla_effect('test-task',cid,'pause')
@@ -269,35 +264,22 @@ class DirectVlaTests(unittest.TestCase):
         self.assertTrue(all('start_position' not in body for body in self.vla.posts))
         self.assertEqual([r['require_final_orientation'] for r in self.nav.posts], [True, True, False, True, False])
         self.assertEqual([r['operation'] for r in self.vla.posts],
-                         ['open_fridge', 'grasp_cola', 'close_fridge', 'align_station', 'place_cola'])
-        self.assertEqual(self.vla.posts[-2]['target_area'], 'relay_2')
-        original_arrival = runtime.record['steps']['VLA_ALIGN_RELAY2']['attempts'][0]['request']['body']['navigation_proof']
-        self.assertEqual(original_arrival['dream_command_id'], self.nav.posts[2]['command_id'])
-        self.assertEqual(original_arrival['target_id'], 'door_1')
+                         ['open_fridge', 'grasp_cola', 'close_fridge', 'place_cola'])
+        self.assertNotIn('VLA_ALIGN_RELAY2', runtime.record['phase_order'])
         self.assertIs(self.vla.posts[-1]['align_before_place'], True)
-        self.assertEqual([x['source'] for x in self.gate.puts], ['vla','navigation','vla','navigation','vla'])
-
-    def test_alignment_failure_keeps_lateral_goal_unsubmitted(self):
-        self.run_flow(alignment='failed')
-        self.assertEqual([r['leg_index'] for r in self.nav.posts], [1, 2, 3])
-        self.assertEqual(self.vla.posts[-1]['operation'], 'align_station')
-
-    def test_alignment_with_unreleased_port_keeps_lateral_goal_unsubmitted(self):
-        self.run_flow(alignment='unreleased')
-        self.assertEqual([r['leg_index'] for r in self.nav.posts], [1, 2, 3])
-        self.assertEqual(self.vla.posts[-1]['operation'], 'align_station')
+        self.assertEqual([x['source'] for x in self.gate.puts], ['vla','navigation','vla'])
 
     def check_delivery_skip(self, from_fridge):
-        runtime = self.run_flow(from_fridge=from_fridge, alignment='failed', skip_delivery_failures=True).runtime
+        runtime = self.run_flow(from_fridge=from_fridge, skip_delivery_failures=True).runtime
         self.assertTrue(runtime.record['flow_finished'])
         self.assertEqual([row['leg_index'] for row in self.nav.posts],
                          [2, 3, 4, 5] if from_fridge else [1, 2, 3, 4, 5])
         self.assertEqual([row['operation'] for row in self.vla.posts],
-                         ['open_fridge', 'grasp_cola', 'close_fridge', 'align_station', 'place_cola'])
+                         ['open_fridge', 'grasp_cola', 'close_fridge', 'place_cola'])
         for row in runtime.record['manual_skips']:
             self.assertEqual(runtime.record['steps'][row['step_id']]['status'], 'manual_skipped')
             self.assertNotEqual(runtime._latest(row['step_id'])['verdict'], 'PASS')
-        for step_id in ('VLA_ALIGN_RELAY2', 'VLA_PLACE_COLA'):
+        for step_id in ('VLA_PLACE_COLA',):
             body = runtime._latest(step_id)['request']['body']
             self.assertNotIn('navigation_proof', body)
             self.assertNotIn('operator_holding', body)
@@ -314,11 +296,11 @@ class DirectVlaTests(unittest.TestCase):
         self.assertEqual(rt.record['selection']['workflow_variant'], 'real_from_fridge')
         self.assertNotIn('NAVIGATING_TO_FRIDGE', rt.record['phase_order'])
         self.assertEqual([body.get('start_position') for body in self.vla.posts],
-                         ['operator_placed', None, None, None, None])
+                         ['operator_placed', None, None, None])
         self.assertEqual([row['door_operation'] for row in rt.public_status()['subtask_list']
                           if row.get('start_position') == 'operator_placed'], ['open_fridge'])
         self.assertEqual([body['operation'] for body in self.vla.posts],
-                         ['open_fridge', 'grasp_cola', 'close_fridge', 'align_station', 'place_cola'])
+                         ['open_fridge', 'grasp_cola', 'close_fridge', 'place_cola'])
         self.assertEqual([body['leg_index'] for body in self.nav.posts], [2, 3, 4, 5])
 
     def test_fridge_start_requires_site_confirmation(self):

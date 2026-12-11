@@ -126,8 +126,8 @@ class StandaloneTests(unittest.TestCase):
             headers={'content-type':'application/json'})
         browser=create_app(client=client).test_client()
         page=browser.get('/').get_data(as_text=True)
-        self.assertIn('id="task-fridge-test"',page)
-        self.assertIn("startReception('单独测试关冰箱')",page)
+        # The page button was removed on 12-11; the typed task still uses the same route.
+        self.assertNotIn('id="task-fridge-test"',page)
         self.assertNotIn('renderFridgeAlignmentTest',page)
         response=browser.post('/publish_task',json=dict(task='单独测试关冰箱',worksite_confirmed=True))
         self.assertEqual(response.status_code,200)

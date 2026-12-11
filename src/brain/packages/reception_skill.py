@@ -111,7 +111,7 @@ class ReceptionSkill:
         return tuple(result)
 
     def phases_from_relay2(self):
-        steps = self.phases(real=True)
+        steps = deepcopy(self.real_steps)
         relay = next((i for i, step in enumerate(steps) if step.key == 'relay2'), None)
         if relay is None or steps[relay + 1].kind != 'align_station':
             raise Rejected('当前真机流程未登记中转点 2 精调')
@@ -124,13 +124,20 @@ class ReceptionSkill:
         return (hold, replace(verify, display_name='确认左右手均持有可乐'),
                 replace(steps[relay], requires_gate=True, handoff_before='to_nav'), *steps[relay + 2:])
 
+    @staticmethod
+    def _without_relay2_alignment(steps):
+        """Real flows go relay2 -> relay3 as the relay2-start version does: no separate
+        relay2 alignment, and relay3 keeps its compiled handoff. Table 1 alignment stays."""
+        return tuple(step for index, step in enumerate(steps)
+                     if not (step.kind == 'align_station' and index and steps[index - 1].key == 'relay2'))
+
     def phases(self, *, nav_only=False, real=False, delivery_alignment=True):
         if real:
             if nav_only or not self.real_steps:
                 raise Rejected('当前 Skill 没有匹配的真机接待流程')
             steps = deepcopy(self.real_steps)
             if delivery_alignment:
-                return steps
+                return self._without_relay2_alignment(steps)
             result = []
             for step in steps:
                 if step.kind == 'align_station':
