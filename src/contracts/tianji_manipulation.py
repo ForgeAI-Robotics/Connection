@@ -1,6 +1,6 @@
 """Tianji object effects on the G1 direct-v1 envelope, without G1 hardware rules."""
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import math
 import re
 
@@ -12,6 +12,7 @@ OPERATIONS = frozenset({'grasp_trash', 'dispose_trash'})
 FIELDS = frozenset(DIRECT_FIELDS) | {'arm'}
 OPTIONAL_FIELDS = frozenset({'prompt'})
 IDENTITY_FIELDS = tuple(DIRECT_FIELDS) + ('arm',)
+CLOCK_SKEW_TOLERANCE_SEC = 1.0
 
 
 def validate_request(body):
@@ -45,7 +46,31 @@ def timestamp(value):
     return parsed if parsed.tzinfo is not None else None
 
 
-def validate_effect(raw, body):
+def effect_time_status(raw, *, now=None, require_observed=True):
+    """Remote event order is strict; only the local-clock comparison has slack."""
+    result = raw.get('result') if isinstance(raw.get('result'), dict) else {}
+    proof = result.get('evidence') or {}
+    if not isinstance(proof, dict):
+        proof = {}
+    observed, started, completed = (timestamp(proof.get('observed_at')),
+                                   timestamp(raw.get('started_at')), timestamp(raw.get('completed_at')))
+    if not require_observed and proof.get('observed_at') is None:
+        observed = completed  # Action-only disposal does not claim an object observation.
+    status = dict(valid=False, reason='EFFECT_TIMESTAMP_MISSING_OR_INVALID',
+                  future_skew_sec=None, clock_skew_tolerance_sec=CLOCK_SKEW_TOLERANCE_SEC)
+    if not all((observed, started, completed)):
+        return status
+    if not started <= observed <= completed:
+        return dict(status, reason='EFFECT_TIMESTAMP_ORDER_INVALID')
+    current = datetime.now(timezone.utc) if now is None else now
+    ahead = max(0., (completed-current).total_seconds())
+    valid = completed <= current+timedelta(seconds=CLOCK_SKEW_TOLERANCE_SEC)
+    return dict(status, valid=valid, future_skew_sec=ahead,
+                reason=('CLOCK_SKEW_WITHIN_TOLERANCE' if ahead else 'EFFECT_TIME_VALID')
+                if valid else 'EFFECT_COMPLETED_IN_FUTURE')
+
+
+def validate_effect(raw, body, *, now=None):
     """An event is not task completion; transport readiness is not an object effect."""
     result = raw.get('result') if isinstance(raw.get('result'), dict) else {}
     proof = result.get('evidence')
@@ -61,9 +86,7 @@ def validate_effect(raw, body):
             or proof.get('event_id') != raw.get('event_id')
             or proof.get('target_identity_verified') is not True):
         return False
-    observed, started, completed = (timestamp(proof.get('observed_at')),
-                                   timestamp(raw.get('started_at')), timestamp(raw.get('completed_at')))
-    if not all((observed, started, completed)) or not started <= observed <= completed <= datetime.now(timezone.utc):
+    if not effect_time_status(raw, now=now)['valid']:
         return False
     if result.get('success') is not True:
         return False
