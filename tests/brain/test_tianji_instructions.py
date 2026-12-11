@@ -1,6 +1,7 @@
 """Natural language ingress with fake interpretation and physical transports."""
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -22,6 +23,7 @@ class Language:
 
 class Tests(unittest.TestCase):
     def setUp(self):
+        self.env=patch.dict(os.environ);self.env.start();self.addCleanup(self.env.stop)  # configure_workspace rewrites process env
         self.temp=tempfile.TemporaryDirectory();root=Path(self.temp.name);(root/'ISOLATED_TIANJI_INSTANCE').touch();self.install=patch('brain.tianji_cleanup.service.INSTALL_ROOT',root);self.install.start();self.addCleanup(self.install.stop)
         self.config=json.loads((ROOT/'config/tianji_cleanup_short.json').read_text());self.config['vla_enabled']=True
         self.port=FixturePorts(self.config);self.language=Language()

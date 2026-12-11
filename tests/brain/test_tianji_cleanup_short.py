@@ -2,6 +2,7 @@
 from copy import deepcopy
 from datetime import datetime,timedelta,timezone
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -18,6 +19,7 @@ ROOT=Path(__file__).resolve().parents[2]
 
 class CleanupTests(unittest.TestCase):
     def setUp(self):
+        self.env=patch.dict(os.environ);self.env.start();self.addCleanup(self.env.stop)  # configure_workspace rewrites process env
         self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name);(self.root/'ISOLATED_TIANJI_INSTANCE').touch();self.install=patch('brain.tianji_cleanup.service.INSTALL_ROOT',self.root);self.install.start();self.addCleanup(self.install.stop)
         self.config=json.loads((ROOT/'config/tianji_cleanup_short.json').read_text());self.service=CleanupService(self.root,self.config)
     def tearDown(self):
