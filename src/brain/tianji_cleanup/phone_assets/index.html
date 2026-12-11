@@ -1,0 +1,42 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>天机任务网关</title><link rel="stylesheet" href="/assets/phone.css?v=stable-controls-1"></head>
+<body><main><header><span class="tag">TIANJI / S100</span><h1>天机任务网关</h1><p>办公室导航与清理</p></header>
+<section class="card session-card"><label for="token">访问口令（输入后按回车连接）</label><input id="token" type="password" autocomplete="current-password" placeholder="天机网关口令">
+<div id="connection" role="status">尚未连接</div><div class="executor-grid">
+<div class="executor-connect"><button id="navigation-check" type="button" disabled>检查导航端</button><div class="executor-status"><span id="navigation-readiness" role="status">尚未检查</span></div></div>
+<div class="executor-connect"><button id="executor-connect" type="button" disabled>连接执行端（VLA）</button><div class="executor-status"><span id="vla-readiness" role="status"></span><span id="executor-connection" role="status"></span></div></div>
+<div class="executor-connect"><button id="executor-release" type="button" disabled>释放执行端</button><div class="executor-status"><span id="executor-release-status" role="status"></span></div></div>
+<div class="executor-connect"><button id="executor-home" type="button" disabled>双臂与夹爪归位</button><div class="executor-status"><span id="executor-home-status" role="status"></span></div></div>
+</div></section>
+<section class="card" id="policy-card"><h2>Agent 抓取配置</h2>
+<div class="policy-grid"><div><label for="policy-model">模型</label><select id="policy-model" disabled><option value="pi0.5">π0.5</option></select></div>
+<div><label for="policy-checkpoint">Checkpoint</label><select id="policy-checkpoint" disabled></select></div></div>
+<fieldset class="local-modules"><legend>Jetson 本地策略</legend>
+<label><input type="checkbox" id="freeze_inactive_wrist" disabled><span>非任务臂腕相机使用任务首帧</span></label>
+<label><input type="checkbox" id="ignore_inactive_arm_actions" disabled><span>忽略非任务臂动作</span></label>
+<label><input type="checkbox" id="success_classifier" disabled><span>启用抓取与投放成功判定小模型</span></label>
+<p id="local-modules-warning" class="module-warning" role="status" hidden></p>
+</fieldset>
+<div class="button-row"><button id="policy-apply" type="button" disabled>保存推理配置</button><button id="policy-refresh" type="button" class="secondary" disabled>刷新配置</button></div>
+<p id="policy-status" role="status">连接网关后读取 Jetson 配置。</p></section>
+<details class="card replay-card"><summary>LeRobot RTC · GUI 复测</summary>
+<label for="gui-rtc-prompt">模型 prompt</label>
+<input id="gui-rtc-prompt" type="text" maxlength="350" value="pick up the cups or bottles. Move the right gripper toward the blue cup with the white lid.">
+<div class="button-row"><button id="gui-rtc-start" type="button" disabled>开始 GUI 复测</button>
+<button id="gui-rtc-stop" class="stop" type="button" disabled>停止复测</button></div>
+<p id="gui-rtc-status" role="status">请先释放执行端，切到手动模式。</p></details>
+<div class="task-grid"><div class="task-actions"><section class="controls"><button id="stop" class="stop" disabled>停止任务</button><button id="goal3" data-goal="3" disabled>去 3 号位</button><button id="goal2" data-goal="2" disabled>去 2 号位</button><button id="goal1" data-goal="1" disabled>去 1 号位</button></section>
+<section class="card" id="cleanup-card"><h2>清理任务</h2>
+<label for="cleanup-mode">任务模式</label><select id="cleanup-mode"><option id="cleanup-with-disposal" value="single">单目标清理（2 → 3）</option><option value="single_grasp">单目标抓取（留在 2 号位）</option><option value="pair_grasp">双目标抓取测试（2 或 3 号位）</option><option value="pair_cleanup" selected>双目标清理（2 → 3，逐臂投放）</option></select>
+<p id="cleanup-mode-detail">2 号位先右臂、后左臂抓取，双臂持物去 3 号位，到达后逐臂投放。</p>
+<label for="cleanup-target">要抓取的物体</label><select id="cleanup-target"><option value="the Luckin Coffee cup">瑞幸杯</option><option value="the clear bottle with the green label and the white cap">怡宝瓶</option></select>
+<label for="cleanup-untouched">保留的物体（可选）</label><input id="cleanup-untouched" type="text" maxlength="160" placeholder="例如：棕色杯">
+<label id="cleanup-pair-point-label" for="cleanup-pair-point" hidden>当前点位</label>
+<select id="cleanup-pair-point" hidden><option value="2">2 号位</option><option value="3">3 号位</option></select>
+<label class="point-confirm"><input id="cleanup-point-confirm" type="checkbox"> <span id="cleanup-point-confirm-label">确认机器人当前在 2 号位</span></label>
+<button id="cleanup-start" type="button" disabled>启动清理任务</button>
+<p id="cleanup-blocker" role="status"></p>
+<p id="cleanup-status" role="status"></p></section></div>
+<section class="card task-status-card"><h2>任务状态</h2><div id="task">无任务</div><p id="identity"></p><p id="detail"></p>
+<dl id="task-facts"></dl><ol id="task-timeline" aria-label="任务步骤"></ol></section></div>
+<div class="task-grid"><section class="card"><h2>链路状态</h2><pre id="link">等待连接</pre></section><section class="card"><h2>最近日志</h2><pre id="logs">等待日志</pre></section></div>
+<footer>页面关闭后，已受理的任务由后台继续执行。执行结果与停止回执以网关状态为准。</footer></main><script src="/assets/phone.js?v=navigation-check-once-1" defer></script></body></html>

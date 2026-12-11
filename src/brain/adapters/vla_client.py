@@ -40,6 +40,10 @@ class VlaClient:
     def abandon_waits(self):
         self._wait_abandoned.set()
 
+    def wait_interrupted(self, timeout_sec=0):
+        """Cancelable delay for adapters rechecking an existing command."""
+        return self._wait_abandoned.wait(timeout_sec)
+
     def health(self):
         return self.http.request_json("GET", "/health")[0]
 
@@ -158,10 +162,11 @@ class VlaClient:
                 payload={"command_id": command_id, "cause": str(exc)},
             ) from exc
 
-    def task(self, command_id):
+    def task(self, command_id, *, timeout_sec=None):
         quoted = urllib.parse.quote(str(command_id), safe="")
+        options = {} if timeout_sec is None else dict(timeout_sec=timeout_sec)
         body = self.http.request_json(
-            "GET", f"/v1/vla/tasks/{quoted}")[0]
+            "GET", f"/v1/vla/tasks/{quoted}", **options)[0]
         if isinstance(body, dict) and body.get('command_id') == command_id:
             receipt = door_receipt(body)
             if receipt is not None:

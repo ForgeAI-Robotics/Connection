@@ -1,0 +1,96 @@
+{
+  "mode": "offline",
+  "allow_real_dispatch": false,
+  "nav_url": "http://192.168.31.150:18769",
+  "vla_url": "",
+  "camera_url": "",
+  "vlm": {
+    "base_url": "",
+    "model": "",
+    "token_env": "TIANJI_VLM_TOKEN",
+    "robot_serial": ""
+  },
+  "fixture_graph": {
+    "frame_id": "map",
+    "objects": [
+      {
+        "id": "office_waypoint_1",
+        "type": "navigation_waypoint"
+      },
+      {
+        "id": "office_waypoint_2",
+        "type": "navigation_waypoint"
+      },
+      {
+        "id": "office_waypoint_3",
+        "type": "navigation_waypoint"
+      }
+    ],
+    "agent_navigation_contract": {
+      "contract_version": "fq/reception-lan/v1",
+      "frame_id": "map",
+      "supported_motion_modes": [
+        "forward_path"
+      ],
+      "unsupported_motion_modes": [
+        "lateral_path_aligned"
+      ],
+      "goal_admission": {
+        "strategy": "independent_map_goal",
+        "reviewed_coordinates_enforced": false,
+        "route_metadata_required": false
+      },
+      "legs": [
+        {
+          "target_id": "office_waypoint_1",
+          "route_phase": "",
+          "leg_index": 1,
+          "goal_xyt": [
+            0.005210281815,
+            -1.309775114,
+            -0.01984466043182918
+          ],
+          "motion_mode": "forward_path",
+          "require_final_orientation": true
+        },
+        {
+          "target_id": "office_waypoint_2",
+          "route_phase": "",
+          "leg_index": 2,
+          "goal_xyt": [
+            0.005210281815,
+            -0.009775881656,
+            -0.01984466043182918
+          ],
+          "motion_mode": "forward_path",
+          "require_final_orientation": true
+        },
+        {
+          "target_id": "office_waypoint_3",
+          "route_phase": "",
+          "leg_index": 3,
+          "goal_xyt": [
+            -0.3290083176976317,
+            1.0287916163231146,
+            -0.020688241674650058
+          ],
+          "motion_mode": "forward_path",
+          "require_final_orientation": true
+        }
+      ],
+      "map_binding": {
+        "scene": "office",
+        "frame_id": "session_base_start",
+        "map_folder": "/home/sunrise/tianji_table_approach_dev/navigation_s100_v7/maps/fastlio_manual_whiteboard_20261028",
+        "map_sha256": "4393e9799b895884d6a078396cf9f04f3ae3d4249047a0443587b097b40af384",
+        "transform": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "definition": "External map is explicitly defined as the fixed office session_base_start archive coordinates: same origin, axes, metres and positive yaw. Identity alias is map-version-bound, never reset to current robot pose. Not the G1 map.",
+        "config_sha256": "4c7393be68a13f482bde84d24194ecb5c19808ff54d4534d89dc19edb0cc567e"
+      }
+    }
+  }
+}

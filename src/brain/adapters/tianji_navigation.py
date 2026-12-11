@@ -67,6 +67,11 @@ class TianjiNavigationAdapter(BodyAdapter):
         if dispatch and not self.gate_open:
             raise ValueError('真实导航派发未显式启用 allow_motion')
 
+    def navigation_status(self):
+        status = self.dream.status()
+        self._mode(status)
+        return status
+
     def check(self):
         health, status, world = self.dream.health(), self.dream.status(), self.dream.world()
         self._mode(status)
