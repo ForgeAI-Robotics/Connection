@@ -12,8 +12,12 @@ from .vision import FixtureVision,RealVision
 from .ports import FixturePorts,RealPorts
 
 
+# The code checkout must itself carry ISOLATED_TIANJI_INSTANCE; tests point this at a marked temp root.
+INSTALL_ROOT=Path(__file__).resolve().parents[3]
+
+
 def configure_workspace(root):
-    root=Path(root).resolve();installed=Path(__file__).resolve().parents[3]
+    root=Path(root).resolve();installed=INSTALL_ROOT
     if not (installed/'ISOLATED_TIANJI_INSTANCE').is_file() or not root.is_relative_to(installed):raise ValueError('ISOLATED_WORKSPACE_REQUIRED')
     if not(root/'ISOLATED_TIANJI_INSTANCE').is_file():raise ValueError('ISOLATED_MARKER_REQUIRED')
     for name in ('data','logs','reports','config'):

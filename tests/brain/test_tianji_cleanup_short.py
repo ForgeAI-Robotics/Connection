@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from brain.tianji_cleanup.service import CleanupService,create_app
 from brain.tianji_cleanup.ports import DisposeActionAdapter
 from brain.tianji_cleanup.vision import FixtureVision,choose_arm
@@ -17,7 +18,7 @@ ROOT=Path(__file__).resolve().parents[2]
 
 class CleanupTests(unittest.TestCase):
     def setUp(self):
-        self.temp=tempfile.TemporaryDirectory(dir=ROOT/'reports');self.root=Path(self.temp.name);(self.root/'ISOLATED_TIANJI_INSTANCE').touch()
+        self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name);(self.root/'ISOLATED_TIANJI_INSTANCE').touch();self.install=patch('brain.tianji_cleanup.service.INSTALL_ROOT',self.root);self.install.start();self.addCleanup(self.install.stop)
         self.config=json.loads((ROOT/'config/tianji_cleanup_short.json').read_text());self.service=CleanupService(self.root,self.config)
     def tearDown(self):
         if self.service.worker:self.service.worker.join(timeout=3)

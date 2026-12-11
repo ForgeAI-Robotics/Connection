@@ -24,7 +24,7 @@ class FixtureNav(FixturePorts):
 
 class Tests(unittest.TestCase):
     def setUp(self):
-        self.temp=tempfile.TemporaryDirectory(dir=ROOT/'reports');self.root=Path(self.temp.name);(self.root/'ISOLATED_TIANJI_INSTANCE').touch()
+        self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name);(self.root/'ISOLATED_TIANJI_INSTANCE').touch();self.install=patch('brain.tianji_cleanup.service.INSTALL_ROOT',self.root);self.install.start();self.addCleanup(self.install.stop)
         self.config=json.loads((ROOT/'config/tianji_cleanup_short.json').read_text());self.config.update(project='tianji',allow_real_dispatch=False)
         self.port=FixtureNav(self.config);self.service=PhoneNavigationService(self.root,self.config,port=self.port)
     def tearDown(self):

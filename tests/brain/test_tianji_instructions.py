@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from brain.tianji_cleanup.nav_phone import PhoneNavigationService,create_app
 from brain.tianji_cleanup.instructions import validate_interpretation
@@ -21,7 +22,7 @@ class Language:
 
 class Tests(unittest.TestCase):
     def setUp(self):
-        self.temp=tempfile.TemporaryDirectory(dir=ROOT/'reports');root=Path(self.temp.name);(root/'ISOLATED_TIANJI_INSTANCE').touch()
+        self.temp=tempfile.TemporaryDirectory();root=Path(self.temp.name);(root/'ISOLATED_TIANJI_INSTANCE').touch();self.install=patch('brain.tianji_cleanup.service.INSTALL_ROOT',root);self.install.start();self.addCleanup(self.install.stop)
         self.config=json.loads((ROOT/'config/tianji_cleanup_short.json').read_text());self.config['vla_enabled']=True
         self.port=FixturePorts(self.config);self.language=Language()
         self.service=PhoneNavigationService(root,self.config,port=self.port,vision=FixtureVision(),language=self.language)

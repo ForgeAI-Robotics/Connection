@@ -1,7 +1,7 @@
 """Exercise the phone pair option through Runtime without hardware."""
 from types import SimpleNamespace
 from unittest.mock import Mock
-import test_tianji_phone_navigation as phone_tests
+from tests.brain import test_tianji_phone_navigation as phone_tests
 from brain.tianji_cleanup.ports import RealPorts
 
 
